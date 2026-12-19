@@ -1,0 +1,16 @@
+import type { Prefs, Track, DSPState } from '../types/audio'
+export const SHADES = {
+  amethyst: { name: 'Royal Amethyst', accent: '#8b5cf6', soft: '#ddd6fe', deep: '#170d2b' },
+  plum: { name: 'Velvet Plum', accent: '#9333ea', soft: '#e9d5ff', deep: '#1b0a2c' },
+  obsidian: { name: 'Obsidian Violet', accent: '#7c3aed', soft: '#c4b5fd', deep: '#120a24' },
+  orchid: { name: 'Midnight Orchid', accent: '#c026d3', soft: '#f5d0fe', deep: '#210926' },
+  indigo: { name: 'Ultraviolet Dusk', accent: '#6366f1', soft: '#c7d2fe', deep: '#0d0f29' },
+}
+export const DEFAULT_PREFS: Prefs = { shade:'amethyst', lyricTheme:true, oled:true, aura:72, haptics:true, crossfade:2.5, hpf:20, masterGain:82, limiter:-1, balance:0, rpm:33.3, fps:60, bootOpening:true, powerGuard:'Auto', pin:'' }
+export const DEFAULT_DSP: DSPState = { sub:35, orbit:0, slowed:100, reverb:22, rain:0, crackle:0, brown:0, gamma:0, eq:[0,0,0,0,0] }
+export const DEMO_TRACKS: Track[] = [
+  { id:'midnight-drive', title:'Midnight Drive', artist:'PULSE Sessions', album:'Midnight Archive', duration:214, bpm:118, key:'F#m', mood:'Late Night', energy:78, local:false, coverColor:'#2c1753', waveform:[12,22,19,35,44,28,55,62,38,71,48,30,46,68,82,76,44,58,72,86,51,39,62,77,69,42,34,59,81,74,47,63,88,72,55,38,66,79,84,57,41,52,73,68,44,31,49,64,71,58,36,24], lyrics:[{time:0,text:'Midnight, the city turns to light'},{time:16,text:'Every road a violet line'},{time:32,text:'We move beyond the static'},{time:48,text:'Where the dark becomes cinematic'}], autoPins:[{type:'Beat Drop',time:32},{type:'Peak Chorus',time:48}], source:'demo' },
+  { id:'obsidian-rain', title:'Obsidian Rain', artist:'PULSE Sessions', album:'Night Systems', duration:188, bpm:96, key:'Cm', mood:'Deep Focus', energy:52, local:false, coverColor:'#161c38', waveform:[18,24,31,28,39,46,35,51,58,62,49,42,37,45,56,68,74,61,53,47,40,34,45,57,64,71,66,48,39,31,43,55,69,73,63,52,44,36,49,61,72,67,55,43,38,30,42,54,63,58,46,35], lyrics:[{time:0,text:'Rain against the obsidian glass'},{time:18,text:'Hours fold into the sound'},{time:36,text:'Stay until the skyline fades'}], autoPins:[{type:'Intro',time:8},{type:'Peak Chorus',time:74}], source:'demo' },
+  { id:'velvet-pulse', title:'Velvet Pulse', artist:'PULSE Sessions', album:'Violet Current', duration:231, bpm:126, key:'Dmaj', mood:'High Energy', energy:91, local:false, coverColor:'#521c57', waveform:[44,51,39,62,76,83,71,58,89,92,74,66,81,95,88,69,54,73,84,77,63,48,71,86,93,82,61,72,90,85,68,55,79,87,96,78,66,49,74,91,88,70,53,67,82,94,84,75,58,43,64,80], lyrics:[{time:0,text:'Touch the beat, feel the velvet'},{time:14,text:'Push it higher than before'},{time:28,text:'No horizon in the violet'}], autoPins:[{type:'Beat Drop',time:28},{type:'Peak Chorus',time:92}], source:'demo' },
+  { id:'neon-horizon', title:'Neon Horizon', artist:'PULSE Sessions', album:'Blue Light', duration:205, bpm:112, key:'Am', mood:'Late Night', energy:67, local:false, coverColor:'#143d58', waveform:[20,28,42,55,48,62,71,65,73,84,79,68,57,49,61,76,88,82,73,64,52,44,58,69,81,86,77,66,53,48,60,72,89,92,84,71,62,50,45,57,70,83,78,69,58,47,39,51,65,74,61,36], lyrics:[{time:0,text:'The horizon glows in blue'},{time:20,text:'Our silhouettes dissolve'},{time:40,text:'Until the morning finds us'}], autoPins:[{type:'Intro',time:6},{type:'Peak Chorus',time:82}], source:'demo' },
+]
