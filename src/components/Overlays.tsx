@@ -26,7 +26,12 @@ export function CommandPalette({open,onClose,onNav}:{open:boolean,onClose:()=>vo
 }
 export function NightClock({onClose}:{onClose:()=>void}) {
   const [time,setTime]=useState(new Date())
-  useEffect(()=>{const t=setInterval(()=>setTime(new Date()),1000);return()=>clearInterval(t)},[])
+  useEffect(()=>{
+    const t=setInterval(()=>setTime(new Date()),1000)
+    let wakeLock: WakeLockSentinel | undefined
+    if('wakeLock' in navigator) void navigator.wakeLock.request('screen').then(lock=>{wakeLock=lock})
+    return()=>{clearInterval(t);void wakeLock?.release()}
+  },[])
   return <div className="night-clock" onClick={onClose}><Moon/><time>{time.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</time><span>{time.toLocaleDateString([], {weekday:'long',month:'long',day:'numeric'})}</span></div>
 }
 export function PinLock({onUnlock,onCancel}:{onUnlock:(pin:string)=>void,onCancel:()=>void}) {

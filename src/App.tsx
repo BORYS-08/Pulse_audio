@@ -11,6 +11,7 @@ import { DEFAULT_PREFS, DEFAULT_DSP, DEMO_TRACKS } from './constants/presets'
 import { lyricPalette } from './theme/lyricTheme'
 import { synthDemo } from './audio/synthDemo'
 import { analyzeTrack } from './audio/analyzer'
+import { parseId3, fetchLyrics } from './audio/metadata'
 import { DSPEngine } from './audio/dspEngine'
 import { PulseAudioVaultDB } from './storage/vaultDb'
 import type { Track, Prefs, DSPState, Playlist } from './types/audio'
@@ -55,11 +56,26 @@ export default function App(){
     const key=(e:KeyboardEvent)=>{if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();setPalette(true)}if(e.key.toLowerCase()==='z')setZen(v=>!v);if(e.code==='Space'&&e.target===document.body){e.preventDefault();void togglePlay()}}
     window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key)
   })
+  useEffect(()=>{
+    if(!('mediaSession' in navigator))return
+    navigator.mediaSession.setActionHandler('play',()=>void togglePlay())
+    navigator.mediaSession.setActionHandler('pause',()=>void togglePlay())
+    navigator.mediaSession.setActionHandler('previoustrack',prevTrack)
+    navigator.mediaSession.setActionHandler('nexttrack',nextTrack)
+  },[track,tracks,queue,playing])
 
   async function loadTrack(t:Track){
     setTrack(t);setCurrent(0)
+    if('mediaSession' in navigator){
+      navigator.mediaSession.metadata=new MediaMetadata({title:t.title,artist:t.artist,album:t.album})
+    }
     await engine.current.init();const el=audio.current;if(!el)return
     await engine.current.createDeck(0,el)
+    const playbackRate=dsp.slowed/100
+    el.playbackRate=Math.min(1.15,Math.max(.72,playbackRate))
+    el.preservesPitch=playbackRate>=.995
+    ;(el as HTMLAudioElement & {mozPreservesPitch?:boolean;webkitPreservesPitch?:boolean}).mozPreservesPitch=false
+    ;(el as HTMLAudioElement & {mozPreservesPitch?:boolean;webkitPreservesPitch?:boolean}).webkitPreservesPitch=false
     let blob=t.blob
     if(!blob&&t.local)blob=await vault.current.getBlob(t.id)||undefined
     if(!blob&&t.source==='demo')blob=await vault.current.getBlob(t.id)||await synthDemo(t)
@@ -83,9 +99,19 @@ export default function App(){
       const id=`local-${Date.now()}-${i}`
       const title=file.name.replace(/\.[^.]+$/,'').replace(/[_-]+/g,' ').trim()
       const meta:Track={id,title,artist:'Local Import',album:'Offline Vault',duration:0,bpm:0,key:'—',mood:'Deep Focus',energy:50,local:true,coverColor:'#24143a',blob:file,waveform:[...Array(52)].map(()=>35),lyrics:[{time:0,text:'Imported into PULSE AUDIO'}],autoPins:[{type:'Intro',time:8}],fileSize:file.size,source:'import'}
+      const id3=await parseId3(file)
+      if(id3.title||id3.artist||id3.album){
+        meta.title=id3.title||meta.title
+        meta.artist=id3.artist||meta.artist
+        meta.album=id3.album||meta.album
+      }
+      if(id3.cover){
+        meta.coverUrl=URL.createObjectURL(id3.cover)
+      }
       await vault.current.putBlob(id,file);await vault.current.putMeta(meta)
       const result=await analyzeTrack(meta,file)
       const updated={...meta,...result,duration:result.duration||meta.duration,local:true}
+      updated.lyrics=await fetchLyrics(updated)
       await vault.current.putMeta(updated)
       return updated
     }))
@@ -100,6 +126,10 @@ export default function App(){
   function createPlaylist(){
     const p={id:`p-${Date.now()}`,name:`Rig Mix ${playlists.length+1}`,trackIds:tracks.slice(0,4).map(t=>t.id)}
     void vault.current.putPlaylist(p);setPlaylists(v=>[...v,p])
+  }
+  function startSleepTimer(minutes:number){
+    engine.current.windDown(Math.min(45,minutes*60))
+    window.setTimeout(()=>{audio.current?.pause();setPlaying(false)},minutes*60*1000)
   }
   return <div className={`app ${prefs.oled?'oled':''}`}>
     <audio ref={audio} crossOrigin="anonymous" preload="metadata"/>
@@ -119,7 +149,7 @@ export default function App(){
         {view==='Library'&&<LibraryView tracks={tracks} playlists={playlists} onPlay={t=>loadTrack(t)} onImport={importFiles} onDelete={deleteTrack} onCreatePlaylist={createPlaylist}/>}
         {view==='Studio'&&<StudioView track={track} dsp={dsp} prefs={prefs} onDSP={setDSP} onPrefs={setPrefs}/>}
       </main>
-      {settings&&<SettingsVault prefs={prefs} onPrefs={setPrefs} onClose={()=>setSettings(false)} onWipe={wipe} onLock={()=>setLock(true)} onNight={()=>setNight(true)}/>}
+      {settings&&<SettingsVault prefs={prefs} onPrefs={setPrefs} onClose={()=>setSettings(false)} onWipe={wipe} onLock={()=>setLock(true)} onNight={()=>setNight(true)} onSleep={startSleepTimer}/>}
       <PlayBarAndQueue track={track} tracks={tracks} queue={queue} current={current} duration={audio.current?.duration||track.duration} playing={playing} volume={volume} onPlay={togglePlay} onNext={nextTrack} onPrev={prevTrack} onSeek={seek} onVolume={v=>{setVolume(v);if(audio.current)audio.current.volume=v/100}} onQueue={ids=>setQueue(tracks.filter(t=>ids.includes(t.id)))} onPin={()=>setDSP(d=>({...d,orbit:d.orbit?0:35}))} onSavePlaylist={ids=>{const p={id:`p-${Date.now()}`,name:`Saved Mix ${playlists.length+1}`,trackIds:ids};setPlaylists(v=>[...v,p])}} onViewLibrary={()=>setView('Library')} onNav={setView}/>
     </>}
   </div>

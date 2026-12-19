@@ -18,6 +18,13 @@ export class DSPEngine {
   orbitFilter?: BiquadFilterNode
   lfo?: OscillatorNode
   lfoGain?: GainNode
+  atmosphereGain: GainNode[]=[]
+  sideGain?: GainNode
+  sideSplitter?: ChannelSplitterNode
+  sideMerger?: ChannelMergerNode
+  subShelf?: BiquadFilterNode
+  subPunch?: BiquadFilterNode
+  deckGains: GainNode[]=[]
   blobUrls: (string|undefined)[]=[undefined,undefined]
   loadTokens=[0,0]
   async init() {
@@ -40,9 +47,17 @@ export class DSPEngine {
     this.lfo=this.context.createOscillator(); this.lfo.frequency.value=.18
     this.lfoGain=this.context.createGain(); this.lfoGain.gain.value=.65
     this.lfo.connect(this.lfoGain); this.lfoGain.connect(this.orbitPan.pan); this.lfoGain.connect(this.orbitFilter.frequency); this.lfo.start()
+    this.subShelf=this.context.createBiquadFilter(); this.subShelf.type='lowshelf'; this.subShelf.frequency.value=60
+    this.subPunch=this.context.createBiquadFilter(); this.subPunch.type='peaking'; this.subPunch.frequency.value=115; this.subPunch.Q.value=1.1
+    this.sideSplitter=this.context.createChannelSplitter(2)
+    this.sideMerger=this.context.createChannelMerger(2)
+    this.sideGain=this.context.createGain(); this.sideGain.gain.value=1.45
+    this.initializeAtmosphere()
     let input=this.hpf
     for(const eq of this.eq){input.connect(eq);input=eq}
-    input.connect(this.sat); this.sat.connect(this.orbitPan); this.orbitPan.connect(this.orbitFilter)
+    input.connect(this.subShelf!); input=this.subShelf
+    this.subShelf.connect(this.subPunch); this.subPunch.connect(this.sat)
+    this.sat.connect(this.orbitPan); this.orbitPan.connect(this.orbitFilter)
     this.orbitFilter.connect(this.wet); this.wet.connect(this.convolver); this.convolver.connect(this.limiter!)
     this.orbitFilter.connect(this.limiter)
     this.limiter.connect(this.balance); this.balance.connect(this.master); this.master.connect(this.analyser); this.analyser.connect(this.context.destination)
@@ -51,7 +66,28 @@ export class DSPEngine {
     await this.init()
     this.decks[index]=audio
     const source=this.context!.createMediaElementSource(audio)
-    source.connect(this.hpf!)
+    let gain=this.deckGains[index]
+    if(!gain){gain=this.context!.createGain();this.deckGains[index]=gain}
+    source.connect(gain);gain.connect(this.hpf!)
+  }
+  private initializeAtmosphere(){
+    if(!this.context)return
+    const createNoise=(color:'rain'|'crackle'|'brown')=>{
+      const length=this.context!.sampleRate*2
+      const buffer=this.context!.createBuffer(2,length,this.context!.sampleRate)
+      let brown=0
+      for(let c=0;c<2;c++){const data=buffer.getChannelData(c);for(let i=0;i<length;i++){const white=Math.random()*2-1;if(color==='brown'){brown=(brown+.02*white)/1.02;data[i]=brown*3}else if(color==='crackle'){data[i]=Math.random()<.997?white*.012:(Math.random()*2-1)*.8}else data[i]=white*(.35+Math.abs(Math.sin(i*.0007))*0.65)}}
+      const source=this.context!.createBufferSource();source.buffer=buffer;source.loop=true
+      const gain=this.context!.createGain();gain.gain.value=0
+      source.connect(gain);gain.connect(this.master!);source.start()
+      this.atmosphereGain.push(gain)
+    }
+    createNoise('rain');createNoise('crackle');createNoise('brown')
+    const gamma=this.context.createOscillator();const gammaRight=this.context.createOscillator()
+    const gammaGain=this.context.createGain();gammaGain.gain.value=0
+    gamma.type='sine';gamma.frequency.value=200;gammaRight.type='sine';gammaRight.frequency.value=240
+    gamma.connect(gammaGain);gammaRight.connect(gammaGain);gammaGain.connect(this.balance!);gamma.start();gammaRight.start()
+    this.atmosphereGain.push(gammaGain)
   }
   async loadBlob(index:number,blob:Blob,audio:HTMLAudioElement){
     const token=++this.loadTokens[index]
@@ -73,10 +109,15 @@ export class DSPEngine {
     this.hpf!.frequency.setTargetAtTime(prefs.hpf,now,.03)
     this.balance!.pan.setTargetAtTime(prefs.balance/100,now,.03)
     this.master!.gain.setTargetAtTime(prefs.masterGain/100*.95,now,.03)
+    this.subShelf!.gain.setTargetAtTime(dsp.sub/100*5,now,.03)
+    this.subPunch!.gain.setTargetAtTime(dsp.sub/100*3.5,now,.03)
+    this.limiter!.threshold.setTargetAtTime(prefs.limiter,now,.03)
+    const atmosphere=[dsp.rain,dsp.crackle,dsp.brown,dsp.gamma]
+    this.atmosphereGain.forEach((gain,i)=>gain.gain.setTargetAtTime(atmosphere[i]/100*.18,now,.08))
   }
   setCrossfade(value:number){
     if(!this.decks.length||!this.context)return
-    this.decks.forEach((deck,i)=>{deck.volume=i===0?1-Math.min(value/8,.5):1})
+    this.deckGains.forEach((gain,i)=>{const level=i===0?Math.cos(Math.PI/4*Math.min(value/8,1)):Math.sin(Math.PI/4*Math.min(value/8,1));gain.gain.setTargetAtTime(level,this.context!.currentTime,.03)})
   }
   windDown(seconds=45){
     if(!this.context||!this.master||!this.lowpass)return

@@ -19,3 +19,7 @@ createRoot(document.getElementById('root')!).render(
     <PulseErrorBoundary><App /></PulseErrorBoundary>
   </StrictMode>,
 )
+
+if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  window.addEventListener('load', () => void navigator.serviceWorker.register('/Pulse_audio/sw.js'))
+}
