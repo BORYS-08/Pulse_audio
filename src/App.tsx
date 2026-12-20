@@ -24,8 +24,6 @@ import {
   Check,
   ChevronUp,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   Command,
   Maximize2,
   Minimize2,
@@ -207,6 +205,10 @@ const DEFAULT_PREFS = {
   autoId3: true,
   autoLrclib: true,
   pinCode: '',
+  pinHash: '',
+  pinSalt: '',
+  biometricCredId: '',
+  autoLockMinutes: 5,
   originChecklist: [false, false, false],
 };
 
@@ -345,7 +347,7 @@ const DEMO_TRACK_SEEDS = [
 ];
 
 // ============================================================================
-// 2. SAFE STORAGE, FORMATTING & LYRIC-REACTIVE THEME ENGINE
+// 2. SAFE STORAGE, CRYPTO SECURITY, BIOMETRICS & LYRIC-REACTIVE THEME ENGINE
 // ============================================================================
 
 const STORAGE_KEYS = {
@@ -354,6 +356,7 @@ const STORAGE_KEYS = {
   pinned: 'pulse_audio_pinned_v2',
   playlists: 'pulse_audio_playlists_v2',
   history: 'pulse_audio_history_v2',
+  lockout: 'pulse_audio_lockout_v2',
 };
 
 function safeReadJson(key, fallback) {
@@ -372,6 +375,120 @@ function safeWriteJson(key, value) {
   } catch {
     // Ignore storage quota or sandbox restrictions
   }
+}
+
+function generateRandomHex(byteLen = 16) {
+  try {
+    const arr = new Uint8Array(byteLen);
+    window.crypto.getRandomValues(arr);
+    return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
+  } catch {
+    let out = '';
+    for (let i = 0; i < byteLen * 2; i++) {
+      out += Math.floor(Math.random() * 16).toString(16);
+    }
+    return out;
+  }
+}
+
+async function hashPinSalted(pin, salt) {
+  const input = `PULSE_AUDIO_V2:${salt}:${pin}`;
+  try {
+    if (window.crypto?.subtle) {
+      const data = new TextEncoder().encode(input);
+      const digest = await window.crypto.subtle.digest('SHA-256', data);
+      return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch {
+    // Fallback for non-secure preview origins
+  }
+  let h1 = 0xdeadbeef ^ input.length;
+  let h2 = 0x41c6ce57 ^ input.length;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `fb_${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function bufToBase64Url(buf) {
+  const bytes = new Uint8Array(buf);
+  let str = '';
+  for (let i = 0; i < bytes.length; i++) str += String.fromCharCode(bytes[i]);
+  return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToUint8Array(str) {
+  const pad = '='.repeat((4 - (str.length % 4)) % 4);
+  const b64 = (str + pad).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(b64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+async function checkPlatformBiometrics() {
+  try {
+    if (typeof window === 'undefined' || !window.PublicKeyCredential) return false;
+    if (typeof window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable !== 'function') return false;
+    return await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+  } catch {
+    return false;
+  }
+}
+
+async function registerHardwareBiometric() {
+  if (!window.PublicKeyCredential || !navigator.credentials?.create) {
+    throw new Error('Requires HTTPS on a biometric-capable device');
+  }
+  const challenge = new Uint8Array(32);
+  window.crypto.getRandomValues(challenge);
+  const userId = new Uint8Array(16);
+  window.crypto.getRandomValues(userId);
+  const cred = await navigator.credentials.create({
+    publicKey: {
+      challenge,
+      rp: { name: 'PULSE AUDIO Private Rig', id: window.location.hostname || undefined },
+      user: {
+        id: userId,
+        name: 'owner@pulseaudio.local',
+        displayName: 'PULSE AUDIO Owner',
+      },
+      pubKeyCredParams: [
+        { alg: -7, type: 'public-key' },
+        { alg: -257, type: 'public-key' },
+      ],
+      authenticatorSelection: {
+        authenticatorAttachment: 'platform',
+        userVerification: 'required',
+        residentKey: 'preferred',
+      },
+      timeout: 45000,
+    },
+  });
+  if (!cred?.rawId) throw new Error('Enrollment cancelled');
+  return bufToBase64Url(cred.rawId);
+}
+
+async function verifyHardwareBiometric(credId) {
+  if (!credId || !window.PublicKeyCredential || !navigator.credentials?.get) {
+    throw new Error('Biometric verification unavailable');
+  }
+  const challenge = new Uint8Array(32);
+  window.crypto.getRandomValues(challenge);
+  const assertion = await navigator.credentials.get({
+    publicKey: {
+      challenge,
+      rpId: window.location.hostname || undefined,
+      allowCredentials: [{ id: base64UrlToUint8Array(credId), type: 'public-key' }],
+      userVerification: 'required',
+      timeout: 45000,
+    },
+  });
+  return Boolean(assertion);
 }
 
 function clamp(v, min, max) {
@@ -677,7 +794,6 @@ function generateDemoWavBlob(seed) {
     const beatPhase = (t % beatDur) / beatDur;
     const envFade = Math.min(1, t / 0.8) * Math.min(1, (dur - t) / 1.2);
 
-    // Warm sub kick on beats 0 and 2
     let kick = 0;
     if (barPos < 0.45 || (barPos >= 2 && barPos < 2.45)) {
       const kEnv = Math.exp(-beatPhase * 12);
@@ -685,7 +801,6 @@ function generateDemoWavBlob(seed) {
       kick = Math.sin(2 * Math.PI * kFreq * beatPhase * beatDur) * kEnv * 0.44;
     }
 
-    // Lush detuned stereo pad
     const chordShift = Math.floor(t / 7) % 2 === 0 ? 1 : 0.8909;
     let padL = 0;
     let padR = 0;
@@ -695,15 +810,16 @@ function generateDemoWavBlob(seed) {
       padR += Math.sin(2 * Math.PI * (f * 1.004) * t + c * 0.9) * 0.08;
     }
 
-    // Plucky arpeggio synth
     const step = Math.floor(t * beatHz * 2);
     const stepPhase = (t * beatHz * 2) % 1;
     const arpFreq = chord[step % chord.length] * 2 * chordShift;
     const arpEnv = Math.exp(-stepPhase * 7.5);
     const arp = Math.sin(2 * Math.PI * arpFreq * t) * arpEnv * (t > 7 ? 0.16 : 0.07);
 
-    // Deep bassline
-    const bass = Math.sin(2 * Math.PI * (root * 0.5 * chordShift) * t) * 0.24 * (0.7 + 0.3 * Math.sin(2 * Math.PI * beatHz * 0.5 * t));
+    const bass =
+      Math.sin(2 * Math.PI * (root * 0.5 * chordShift) * t) *
+      0.24 *
+      (0.7 + 0.3 * Math.sin(2 * Math.PI * beatHz * 0.5 * t));
 
     const l = clamp((kick + padL + arp * 0.85 + bass) * envFade, -0.95, 0.95);
     const r = clamp((kick + padR + arp * 1.15 + bass) * envFade, -0.95, 0.95);
@@ -794,7 +910,7 @@ async function parseID3v2(file) {
         let p = 1;
         while (p < frame.length && frame[p] !== 0) p++;
         const mime = new TextDecoder('latin1').decode(frame.subarray(1, p)) || 'image/jpeg';
-        p += 2; // null + picture type
+        p += 2;
         if (enc === 1 || enc === 2) {
           while (p + 1 < frame.length && !(frame[p] === 0 && frame[p + 1] === 0)) p += 2;
           p += 2;
@@ -1003,7 +1119,6 @@ class PulseDspEngine {
     this.nodes = null;
     this.loadToken = 0;
     this.sampleRate = 48000;
-    this.ambientStarted = false;
   }
 
   ensureInit() {
@@ -1019,7 +1134,6 @@ class PulseDspEngine {
     this.ctx = new AudioCtx({ latencyHint: 'playback' });
     this.sampleRate = this.ctx.sampleRate || 48000;
 
-    // Two parallel HTMLAudioElements for gapless & equal-power crossfade
     const deckEls = [new Audio(), new Audio()];
     deckEls.forEach((a) => {
       a.crossOrigin = 'anonymous';
@@ -1134,7 +1248,6 @@ class PulseDspEngine {
     analyser.fftSize = 256;
     analyser.smoothingTimeConstant = 0.82;
 
-    // Wire Main Mastering Chain
     sumBus.connect(hpf);
     let curr = hpf;
     eqNodes.forEach((f) => {
@@ -1145,7 +1258,6 @@ class PulseDspEngine {
     subShelf.connect(subPunch);
     subPunch.connect(shaper);
 
-    // Vocal stripper parallel split
     shaper.connect(dryVocalGain);
     dryVocalGain.connect(vocalOut);
     shaper.connect(splitter);
@@ -1154,18 +1266,15 @@ class PulseDspEngine {
     invertR.connect(sideSum);
     sideSum.connect(vocalOut);
 
-    // 8D + Pinna
     vocalOut.connect(panner8d);
     panner8d.connect(pinnaFilter);
 
-    // Reverb parallel
     pinnaFilter.connect(dryRev);
     dryRev.connect(revOut);
     pinnaFilter.connect(convolver);
     convolver.connect(wetRev);
     wetRev.connect(revOut);
 
-    // Sleep -> Limiter -> Balance -> Master -> Analyser -> Destination
     revOut.connect(sleepLpf);
     sleepLpf.connect(sleepGain);
     sleepGain.connect(limiter);
@@ -1232,7 +1341,6 @@ class PulseDspEngine {
     brownGain.connect(ambBus);
     brownSrc.start();
 
-    // 40Hz Gamma Binaural (200Hz L / 240Hz R)
     const gOscL = this.ctx.createOscillator();
     const gOscR = this.ctx.createOscillator();
     gOscL.frequency.value = 200;
@@ -1294,7 +1402,6 @@ class PulseDspEngine {
     const prevEl = this.decks[prevSlot];
     const nextEl = this.decks[nextSlot];
 
-    // Strict 2-Blob RAM Cap: revoke previous URL in the slot we are overwriting
     if (this.deckUrls[nextSlot]) {
       URL.revokeObjectURL(this.deckUrls[nextSlot]);
       this.deckUrls[nextSlot] = null;
@@ -1363,25 +1470,21 @@ class PulseDspEngine {
       node.gain.setTargetAtTime(g, now, 0.03);
     });
 
-    // Sub-Bass Exciter
     const subOn = !bypassHeavy && dsp.subExciter;
     n.subShelf.gain.setTargetAtTime(subOn ? 5.5 + dsp.subDrive * 5 : 0, now, 0.04);
     n.subPunch.gain.setTargetAtTime(subOn ? 2.5 + dsp.subDrive * 2.5 : 0, now, 0.04);
     n.shaper.curve = makeSoftClipCurve(subOn ? clamp(dsp.subDrive, 0.1, 0.9) : 0.01);
 
-    // Mid/Side Vocal Stripper
     const vs = !bypassHeavy && dsp.vocalStripper;
     n.dryVocalGain.gain.setTargetAtTime(vs ? 0 : 1, now, 0.04);
     n.sideSum.gain.setTargetAtTime(vs ? 1.45 : 0, now, 0.04);
 
-    // 8D Spatial Orbit + Pinna Sweep
     const d8 = !bypassHeavy && dsp.spatial8d;
     n.lfo8d.frequency.setTargetAtTime(clamp(dsp.spatialSpeed || 0.18, 0.08, 0.5), now, 0.05);
     n.lfoPanGain.gain.setTargetAtTime(d8 ? 0.86 : 0, now, 0.06);
     n.pinnaFilter.frequency.setTargetAtTime(d8 ? 11000 : 18500, now, 0.06);
     n.lfoPinnaGain.gain.setTargetAtTime(d8 ? 5200 : 0, now, 0.06);
 
-    // Slowed + Warm Hall Reverb
     const revOn = !bypassHeavy && dsp.slowedReverb;
     const wet = revOn ? clamp(dsp.reverbWet || 0.42, 0, 0.85) : 0;
     n.dryRev.gain.setTargetAtTime(1 - wet * 0.35, now, 0.05);
@@ -1389,13 +1492,11 @@ class PulseDspEngine {
 
     this.decks.forEach((el) => this.applyTapeRate(el, bypassHeavy ? { ...dsp, slowedReverb: false } : dsp));
 
-    // Atmosphere Layers
     n.rainGain.gain.setTargetAtTime(bypassHeavy ? 0 : (dsp.rainGain || 0) * 0.38, now, 0.05);
     n.vinylGain.gain.setTargetAtTime(bypassHeavy ? 0 : (dsp.vinylGain || 0) * 0.42, now, 0.05);
     n.brownGain.gain.setTargetAtTime(bypassHeavy ? 0 : (dsp.brownGain || 0) * 0.28, now, 0.05);
     n.gammaGain.gain.setTargetAtTime(bypassHeavy ? 0 : (dsp.gammaGain || 0) * 0.16, now, 0.05);
 
-    // Limiter + Balance + Master
     n.limiter.threshold.setTargetAtTime(clamp(prefs.limiterCeiling ?? -1, -6, 0), now, 0.03);
     if (n.balancePan.pan) {
       n.balancePan.pan.setTargetAtTime(clamp(prefs.balance || 0, -1, 1), now, 0.03);
@@ -1502,59 +1603,85 @@ function PulseLogoMark({ accent = '#8b5cf6', size = 34 }) {
   );
 }
 
-function EditorialArtwork({ type = 'rings', accent = '#8b5cf6', title = '', coverUrl = null, compact = false, className = '' }) {
+function FingerprintMark({ accent = '#8b5cf6', size = 28 }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke={accent}
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="shrink-0"
+    >
+      <path d="M12 11v4" />
+      <path d="M8.5 11.5a3.5 3.5 0 0 1 7 0v2.2a7 7 0 0 1-.8 3.3" />
+      <path d="M5.5 11.5a6.5 6.5 0 0 1 13 0v1.5c0 2.5-.6 4.7-1.6 6.5" />
+      <path d="M3 12a9 9 0 0 1 17.5-3" />
+      <path d="M8.5 15.5c-.3 1.7-.9 3.2-1.8 4.5" />
+      <path d="M12 18.5c-.2 1-.5 1.8-.9 2.5" />
+    </svg>
+  );
+}
+
+function EditorialArtwork({ type = 'rings', accent = '#8b5cf6', title = 'PULSE', coverUrl = null, compact = false }) {
   if (coverUrl) {
-    return (
-      <div className={`w-full h-full relative overflow-hidden bg-zinc-950 ${className}`}>
-        <img src={coverUrl} alt={title || 'Album Cover'} className="w-full h-full object-cover" />
-      </div>
-    );
+    return <img src={coverUrl} alt={title} className="w-full h-full object-cover block" />;
   }
+
   return (
     <div
-      className={`w-full h-full relative overflow-hidden bg-zinc-950 flex items-center justify-center ${className}`}
+      className="w-full h-full relative overflow-hidden flex items-center justify-center"
       style={{
-        background: `radial-gradient(circle at 30% 25%, ${accent}45 0%, #09080f 65%, #020205 100%)`,
+        background: `radial-gradient(circle at 30% 25%, ${accent}44 0%, #09090d 66%, #020204 100%)`,
       }}
     >
-      <svg viewBox="0 0 120 120" className="w-full h-full">
+      <svg viewBox="0 0 200 200" className="w-full h-full">
+        {type === 'rings' && (
+          <g fill="none">
+            <circle cx="100" cy="100" r="78" stroke={accent} strokeOpacity="0.24" strokeWidth="1.4" />
+            <circle cx="100" cy="100" r="56" stroke={accent} strokeOpacity="0.52" strokeWidth="1.8" />
+            <circle cx="100" cy="100" r="34" stroke="#ffffff" strokeOpacity="0.35" strokeWidth="1.4" />
+            <path d="M22 146 Q100 72 178 146" stroke={accent} strokeOpacity="0.72" strokeWidth="2.2" />
+          </g>
+        )}
         {type === 'waves' && (
-          <>
-            <path d="M0 40 Q30 15 60 40 T120 40" stroke={accent} strokeWidth="2.2" fill="none" opacity="0.85" />
-            <path d="M0 62 Q30 37 60 62 T120 62" stroke="#fff" strokeWidth="1.4" fill="none" opacity="0.35" />
-            <path d="M0 84 Q30 59 60 84 T120 84" stroke={accent} strokeWidth="2" fill="none" opacity="0.55" />
-          </>
+          <g fill="none">
+            {[46, 74, 102, 130, 156].map((y, idx) => (
+              <path
+                key={y}
+                d={`M12 ${y} Q56 ${y - 22} 100 ${y} T188 ${y}`}
+                stroke={idx === 2 ? '#ffffff' : accent}
+                strokeOpacity={idx === 2 ? 0.55 : 0.28 + idx * 0.12}
+                strokeWidth={idx === 2 ? 2.2 : 1.5}
+              />
+            ))}
+          </g>
         )}
         {type === 'prism' && (
-          <>
-            <polygon points="60,16 102,92 18,92" fill="none" stroke={accent} strokeWidth="2.2" />
-            <polygon points="60,32 88,84 32,84" fill={`${accent}22`} stroke="rgba(255,255,255,0.4)" strokeWidth="1.2" />
-            <circle cx="60" cy="64" r="8" fill={accent} />
-          </>
+          <g fill="none">
+            <polygon points="100,26 172,158 28,158" stroke={accent} strokeWidth="2" strokeOpacity="0.8" />
+            <polygon points="100,56 146,142 54,142" stroke="#ffffff" strokeWidth="1.4" strokeOpacity="0.4" />
+            <line x1="20" y1="104" x2="180" y2="104" stroke={accent} strokeOpacity="0.45" strokeWidth="1.5" />
+          </g>
         )}
         {type === 'grid' && (
-          <>
-            {[24, 48, 72, 96].map((p) => (
-              <g key={p}>
-                <line x1={p} y1="12" x2={p} y2="108" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
-                <line x1="12" y1={p} x2="108" y2={p} stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
-              </g>
+          <g fill="none">
+            {[40, 80, 120, 160].map((p) => (
+              <React.Fragment key={p}>
+                <line x1={p} y1="18" x2={p} y2="182" stroke={accent} strokeOpacity="0.24" strokeWidth="1.2" />
+                <line x1="18" y1={p} x2="182" y2={p} stroke={accent} strokeOpacity="0.24" strokeWidth="1.2" />
+              </React.Fragment>
             ))}
-            <circle cx="60" cy="60" r="24" fill="none" stroke={accent} strokeWidth="2.2" />
-            <circle cx="60" cy="60" r="10" fill={`${accent}44`} />
-          </>
-        )}
-        {(type === 'rings' || !['waves', 'prism', 'grid'].includes(type)) && (
-          <>
-            <circle cx="60" cy="60" r="44" fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="1.2" />
-            <circle cx="60" cy="60" r="32" fill="none" stroke={accent} strokeWidth="2" opacity="0.85" />
-            <circle cx="60" cy="60" r="20" fill={`${accent}25`} stroke="rgba(255,255,255,0.35)" strokeWidth="1.2" />
-            <path d="M22 86 Q60 44 98 78" fill="none" stroke="rgba(255,255,255,0.5)" strokeWidth="1.4" />
-          </>
+            <circle cx="100" cy="100" r="44" stroke="#ffffff" strokeOpacity="0.5" strokeWidth="1.8" />
+          </g>
         )}
       </svg>
+
       {!compact && (
-        <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between text-[8px] font-mono uppercase tracking-[0.18em] text-white/55">
+        <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between text-[9px] font-mono uppercase tracking-[0.2em] text-white/55 pointer-events-none">
           <span>PULSE</span>
           <span>24-BIT</span>
         </div>
@@ -1570,19 +1697,19 @@ function HardwareToggle({ checked, onChange, accent = '#8b5cf6' }) {
       role="switch"
       aria-checked={checked}
       onClick={() => onChange(!checked)}
-      className="w-11 h-6 rounded-full p-0.5 border transition-colors duration-200 flex items-center shrink-0 cursor-pointer"
+      className="w-11 h-6 rounded-full p-0.5 transition-all relative shrink-0 cursor-pointer border"
       style={{
-        backgroundColor: checked ? `${accent}33` : 'rgba(255,255,255,0.06)',
+        backgroundColor: checked ? `${accent}30` : 'rgba(255,255,255,0.06)',
         borderColor: checked ? accent : 'rgba(255,255,255,0.16)',
       }}
     >
       <span
-        className="w-4.5 h-4.5 rounded-full transition-transform duration-200 flex items-center justify-center"
+        className="block w-4.5 h-4.5 rounded-full transition-transform duration-200"
         style={{
-          width: 18,
-          height: 18,
+          width: '18px',
+          height: '18px',
           transform: checked ? 'translateX(20px)' : 'translateX(0px)',
-          backgroundColor: checked ? accent : '#52525b',
+          backgroundColor: checked ? accent : '#a1a1aa',
           boxShadow: checked ? `0 0 10px ${accent}` : 'none',
         }}
       />
@@ -1590,15 +1717,15 @@ function HardwareToggle({ checked, onChange, accent = '#8b5cf6' }) {
   );
 }
 
-function TactileSlider({ label, value, min, max, step = 0.01, displayValue, accent = '#8b5cf6', onChange }) {
-  const pct = clamp(((value - min) / (max - min || 1)) * 100, 0, 100);
+function TactileSlider({ label, value, min, max, step = 0.01, accent = '#8b5cf6', displayValue, onChange }) {
+  const pct = max > min ? clamp(((value - min) / (max - min)) * 100, 0, 100) : 0;
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between text-[11px]">
+      <div className="flex items-center justify-between text-[11px] font-mono">
         <span className="text-white/75">{label}</span>
-        <span className="font-mono text-white/90">{displayValue ?? value}</span>
+        <span style={{ color: accent }}>{displayValue}</span>
       </div>
-      <div className="relative h-5 flex items-center">
+      <div className="relative h-6 flex items-center">
         <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
           <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: accent }} />
         </div>
@@ -1609,94 +1736,105 @@ function TactileSlider({ label, value, min, max, step = 0.01, displayValue, acce
           step={step}
           value={value}
           onChange={(e) => onChange(parseFloat(e.target.value))}
-          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+          className="absolute inset-0 w-full opacity-0 cursor-pointer"
         />
         <div
-          className="w-3.5 h-3.5 rounded-full border-2 border-white pointer-events-none absolute -translate-x-1/2 shadow"
-          style={{ left: `${pct}%`, backgroundColor: accent, boxShadow: `0 0 10px ${accent}` }}
+          className="w-3.5 h-3.5 rounded-full bg-white border-2 pointer-events-none absolute -translate-x-1/2"
+          style={{ left: `${pct}%`, borderColor: accent, boxShadow: `0 0 10px ${accent}` }}
         />
       </div>
     </div>
   );
 }
 
-function VerticalFader({ label, value, accent = '#8b5cf6', onChange }) {
-  const pct = clamp(((value + 12) / 24) * 100, 0, 100);
+function VerticalFader({ label, value = 0, accent = '#8b5cf6', onChange }) {
   const trackRef = useRef(null);
+  const pct = clamp(((value + 12) / 24) * 100, 0, 100);
 
-  const updateFromClientY = (clientY) => {
+  const updateFromY = (clientY) => {
     const rect = trackRef.current?.getBoundingClientRect();
     if (!rect) return;
-    const ratio = 1 - clamp((clientY - rect.top) / rect.height, 0, 1);
+    const ratio = clamp(1 - (clientY - rect.top) / rect.height, 0, 1);
     let db = Math.round((ratio * 24 - 12) * 2) / 2;
-    if (Math.abs(db) <= 0.6) db = 0;
-    onChange(clamp(db, -12, 12));
+    if (Math.abs(db) <= 0.5) db = 0;
+    onChange(db);
   };
 
   return (
     <div className="flex flex-col items-center gap-2 select-none">
-      <span className="text-[10px] font-mono text-white/80">
+      <span className="text-[10px] font-mono" style={{ color: value === 0 ? 'rgba(255,255,255,0.45)' : accent }}>
         {value > 0 ? `+${value.toFixed(1)}` : value.toFixed(1)}
       </span>
       <div
         ref={trackRef}
+        onDoubleClick={() => onChange(0)}
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture?.(e.pointerId);
-          updateFromClientY(e.clientY);
+          updateFromY(e.clientY);
         }}
         onPointerMove={(e) => {
-          if (e.buttons === 1) updateFromClientY(e.clientY);
+          if (e.buttons === 1) updateFromY(e.clientY);
         }}
-        className="relative w-10 h-36 flex items-center justify-center touch-none cursor-pointer"
+        className="relative w-10 h-36 flex items-center justify-center cursor-pointer touch-none"
       >
-        {/* Center 0dB detent line */}
-        <div className="absolute left-1 right-1 top-1/2 h-px bg-white/25 pointer-events-none" />
-        {/* Vertical rail */}
         <div className="w-1.5 h-full rounded-full bg-white/10 relative overflow-hidden">
+          <div className="absolute inset-x-0 top-1/2 h-[1px] bg-white/35" />
           <div
-            className="absolute bottom-0 left-0 right-0 rounded-full"
-            style={{ height: `${pct}%`, backgroundColor: accent }}
+            className="absolute inset-x-0 rounded-full"
+            style={{
+              backgroundColor: accent,
+              bottom: value >= 0 ? '50%' : `${pct}%`,
+              height: `${Math.abs(pct - 50)}%`,
+            }}
           />
         </div>
-        {/* Machined fader cap */}
         <div
-          className="absolute left-1/2 -translate-x-1/2 translate-y-1/2 w-6 h-3.5 rounded-md border border-white/40 bg-zinc-900 flex items-center justify-center shadow-lg pointer-events-none"
+          className="absolute w-6 h-3.5 rounded-md bg-zinc-900 border-2 flex items-center justify-center pointer-events-none"
           style={{
-            bottom: `${pct}%`,
-            boxShadow: `0 0 12px ${accent}55`,
+            bottom: `calc(${pct}% - 7px)`,
+            borderColor: accent,
+            boxShadow: `0 0 10px ${accent}66`,
           }}
         >
-          <div className="w-3.5 h-0.5 rounded-full" style={{ backgroundColor: accent }} />
+          <div className="w-3 h-[1.5px] bg-white/80 rounded-full" />
         </div>
       </div>
-      <span className="text-[10px] font-mono uppercase tracking-[0.1em] text-white/55">{label}</span>
+      <span className="text-[10px] font-mono text-white/55">{label}</span>
     </div>
   );
 }
 
-function EqResponseCurve({ eq, accent = '#8b5cf6' }) {
-  const pts = eq.map((db, i) => {
-    const x = 18 + (i / (eq.length - 1)) * 264;
-    const y = 38 - (clamp(db, -12, 12) / 12) * 28;
-    return [x, y];
+function EqResponseCurve({ eq = [0, 0, 0, 0, 0], accent = '#8b5cf6' }) {
+  const pts = eq.map((db, idx) => {
+    const x = 18 + (idx / 4) * 284;
+    const y = 44 - (clamp(db, -12, 12) / 12) * 32;
+    return { x, y };
   });
-  let d = `M ${pts[0][0]} ${pts[0][1]}`;
+
+  let d = `M ${pts[0].x} ${pts[0].y}`;
   for (let i = 0; i < pts.length - 1; i++) {
-    const [x1, y1] = pts[i];
-    const [x2, y2] = pts[i + 1];
-    const cx = (x1 + x2) / 2;
-    d += ` C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`;
+    const mx = (pts[i].x + pts[i + 1].x) / 2;
+    d += ` C ${mx} ${pts[i].y}, ${mx} ${pts[i + 1].y}, ${pts[i + 1].x} ${pts[i + 1].y}`;
   }
-  const area = `${d} L 282 72 L 18 72 Z`;
+  const fillPath = `${d} L 302 88 L 18 88 Z`;
+
   return (
-    <svg viewBox="0 0 300 76" className="w-full h-20 rounded-xl bg-black/60 border border-white/10">
-      <line x1="12" y1="38" x2="288" y2="38" stroke="rgba(255,255,255,0.14)" strokeDasharray="3 3" />
-      <path d={area} fill={`${accent}22`} />
-      <path d={d} fill="none" stroke={accent} strokeWidth="2.4" strokeLinecap="round" />
-      {pts.map(([x, y], idx) => (
-        <circle key={idx} cx={x} cy={y} r="3.4" fill="#fff" stroke={accent} strokeWidth="2" />
-      ))}
-    </svg>
+    <div className="w-full h-24 rounded-xl bg-black/60 border border-white/10 p-1.5 overflow-hidden">
+      <svg viewBox="0 0 320 88" className="w-full h-full">
+        <defs>
+          <linearGradient id="pulseEqFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={accent} stopOpacity="0.35" />
+            <stop offset="100%" stopColor={accent} stopOpacity="0.0" />
+          </linearGradient>
+        </defs>
+        <line x1="12" y1="44" x2="308" y2="44" stroke="rgba(255,255,255,0.16)" strokeDasharray="3 4" />
+        <path d={fillPath} fill="url(#pulseEqFill)" />
+        <path d={d} fill="none" stroke={accent} strokeWidth="2.4" strokeLinecap="round" />
+        {pts.map((p, idx) => (
+          <circle key={idx} cx={p.x} cy={p.y} r="3.5" fill="#fff" stroke={accent} strokeWidth="1.8" />
+        ))}
+      </svg>
+    </div>
   );
 }
 
@@ -1732,7 +1870,6 @@ function WaveformScrubber({
       }}
       className="relative w-full h-9 flex items-center gap-[2px] cursor-pointer select-none touch-none"
     >
-      {/* A-B Loop Highlight Region */}
       {loopA !== null && loopB !== null && duration > 0 && loopB > loopA && (
         <div
           className="absolute top-1 bottom-1 rounded pointer-events-none"
@@ -1746,7 +1883,6 @@ function WaveformScrubber({
         />
       )}
 
-      {/* Waveform Bars */}
       {(waveform.length ? waveform : makeSeedWaveform('default')).map((h, i, arr) => {
         const barRatio = i / Math.max(1, arr.length - 1);
         const passed = barRatio <= progress;
@@ -1762,7 +1898,6 @@ function WaveformScrubber({
         );
       })}
 
-      {/* Auto Drop/Chorus Pin Markers */}
       {duration > 0 &&
         (autoPins || []).map((pin, idx) => (
           <div
@@ -1776,7 +1911,6 @@ function WaveformScrubber({
           />
         ))}
 
-      {/* Playhead Line */}
       <div
         className="absolute top-0.5 bottom-0.5 w-0.5 rounded-full bg-white pointer-events-none"
         style={{
@@ -1851,12 +1985,10 @@ function SpectrumCanvas({ engine, isPlaying, accent, fpsCap = 60 }) {
         ctx.fillStyle = accent;
         ctx.fillRect(x, centerY - bh, barW, bh);
 
-        // Soft mirrored reflection
         ctx.globalAlpha = 0.28;
         ctx.fillRect(x, centerY + 2 * dpr, barW, bh * 0.52);
         ctx.globalAlpha = 1;
 
-        // Peak-hold dot
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(x, centerY - peaks[i] - 4 * dpr, barW, 2.2 * dpr);
       }
@@ -1925,7 +2057,7 @@ function PulseAudioCore() {
   const [deleteConfirmId, setDeleteConfirmId] = useState(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
 
-  // Overlays & Modals
+  // Overlays & Security State
   const [showQueue, setShowQueue] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsSection, setSettingsSection] = useState('audio');
@@ -1934,10 +2066,24 @@ function PulseAudioCore() {
   const [cmdQuery, setCmdQuery] = useState('');
   const [zenMode, setZenMode] = useState(false);
   const [nightClock, setNightClock] = useState(false);
-  const [openingAct, setOpeningAct] = useState(() => (safeReadJson(STORAGE_KEYS.prefs, DEFAULT_PREFS).bootOpening === false ? 0 : 1));
-  const [locked, setLocked] = useState(() => Boolean(safeReadJson(STORAGE_KEYS.prefs, DEFAULT_PREFS).pinCode));
+  const [openingAct, setOpeningAct] = useState(() =>
+    safeReadJson(STORAGE_KEYS.prefs, DEFAULT_PREFS).bootOpening === false ? 0 : 1
+  );
+  const [locked, setLocked] = useState(() => {
+    const saved = safeReadJson(STORAGE_KEYS.prefs, DEFAULT_PREFS);
+    return Boolean(saved.pinHash || saved.pinCode || saved.biometricCredId);
+  });
   const [pinEntry, setPinEntry] = useState('');
   const [pinDraft, setPinDraft] = useState('');
+  const [bioSupported, setBioSupported] = useState(false);
+  const [bioBusy, setBioBusy] = useState(false);
+  const [failedPinCount, setFailedPinCount] = useState(
+    () => safeReadJson(STORAGE_KEYS.lockout, { count: 0, until: 0 }).count || 0
+  );
+  const [lockoutUntil, setLockoutUntil] = useState(
+    () => safeReadJson(STORAGE_KEYS.lockout, { count: 0, until: 0 }).until || 0
+  );
+  const [lockoutSec, setLockoutSec] = useState(0);
   const [factoryConfirm, setFactoryConfirm] = useState(false);
 
   // Hardware, Telemetry & Visual Polish
@@ -1959,13 +2105,14 @@ function PulseAudioCore() {
   const toastTimerRef = useRef(null);
   const deckSwipeXRef = useRef(null);
   const colorSwipeXRef = useRef(null);
+  const hiddenAtRef = useRef(0);
   const fileInputRef = useRef(null);
 
   if (!engineRef.current) {
     engineRef.current = new PulseDspEngine();
   }
 
-  // ---------------- BASE HELPERS (DECLARED FIRST TO AVOID TDZ) ----------------
+  // ---------------- BASE HELPERS ----------------
   const triggerHaptic = useCallback(
     (pattern = 10) => {
       if (!prefs.haptics) return;
@@ -1983,6 +2130,21 @@ function PulseAudioCore() {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToast(''), 2300);
   }, []);
+
+  const cyclePurpleShade = useCallback(
+    (dir = 1) => {
+      triggerHaptic(10);
+      setPrefs((p) => {
+        const idx = PURPLE_SHADE_ORDER.indexOf(p.purpleShade);
+        const nextIdx = (idx + dir + PURPLE_SHADE_ORDER.length) % PURPLE_SHADE_ORDER.length;
+        const nextShade = PURPLE_SHADE_ORDER[nextIdx];
+        const shadeObj = PURPLE_SHADES[nextShade];
+        showToast(`Signature Shade · ${shadeObj.name}`);
+        return { ...p, purpleShade: nextShade, lyricReactive: false };
+      });
+    },
+    [triggerHaptic, showToast]
+  );
 
   // ---------------- DERIVED STATE ----------------
   const currentTrack = useMemo(
@@ -2024,8 +2186,8 @@ function PulseAudioCore() {
   );
 
   const activeAccent = theme.accent;
+  const hasVaultSecurity = Boolean(prefs.pinHash || prefs.pinCode || prefs.biometricCredId);
 
-  // Weekly #1 Anthem from rolling 7-day listen tracker
   const weeklyAnthem = useMemo(() => {
     const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
     const counts = {};
@@ -2044,7 +2206,6 @@ function PulseAudioCore() {
     return { track, plays: bestC };
   }, [listenHistory, tracks]);
 
-  // Context-Aware Smart Mastering Match for Studio
   const smartMatch = useMemo(() => {
     if (!currentTrack) return null;
     const e = currentTrack.energy || 60;
@@ -2058,7 +2219,6 @@ function PulseAudioCore() {
     return { label: 'Studio Reference + Vocal Air', reason: `${b} BPM · Balanced late-night spectrum`, vibe: 'studio' };
   }, [currentTrack]);
 
-  // Filtered Library Tracks
   const filteredTracks = useMemo(() => {
     const q = librarySearch.trim().toLowerCase();
     return tracks.filter((t) => {
@@ -2074,105 +2234,18 @@ function PulseAudioCore() {
     });
   }, [tracks, libraryTab, moodFilter, librarySearch, pinnedFxMap]);
 
-  // ---------------- THEME & SHADE CYCLING (COLOR SWIPE) ----------------
-  const cyclePurpleShade = useCallback(
-    (dir = 1) => {
-      triggerHaptic(10);
-      setPrefs((p) => {
-        const idx = PURPLE_SHADE_ORDER.indexOf(p.purpleShade);
-        const nextIdx = (idx + dir + PURPLE_SHADE_ORDER.length) % PURPLE_SHADE_ORDER.length;
-        const nextShade = PURPLE_SHADE_ORDER[nextIdx];
-        const shadeObj = PURPLE_SHADES[nextShade];
-        showToast(`Signature Shade · ${shadeObj.name}`);
-        return { ...p, purpleShade: nextShade, lyricReactive: false };
-      });
-    },
-    [triggerHaptic, showToast]
-  );
-
-  // ---------------- PERSISTENCE EFFECTS ----------------
+  // ---------------- PERSISTENCE & LIFECYCLE EFFECTS ----------------
   useEffect(() => safeWriteJson(STORAGE_KEYS.prefs, prefs), [prefs]);
   useEffect(() => safeWriteJson(STORAGE_KEYS.dsp, dsp), [dsp]);
   useEffect(() => safeWriteJson(STORAGE_KEYS.pinned, pinnedFxMap), [pinnedFxMap]);
   useEffect(() => safeWriteJson(STORAGE_KEYS.playlists, playlists), [playlists]);
   useEffect(() => safeWriteJson(STORAGE_KEYS.history, listenHistory.slice(-200)), [listenHistory]);
+  useEffect(
+    () => safeWriteJson(STORAGE_KEYS.lockout, { count: failedPinCount, until: lockoutUntil }),
+    [failedPinCount, lockoutUntil]
+  );
 
-  // Hydrate Split IndexedDB Offline Vault + Generate Demo WAVs on boot
-  useEffect(() => {
-    let alive = true;
-    DEMO_TRACK_SEEDS.forEach((seed) => {
-      if (!demoBlobsRef.current[seed.id]) {
-        demoBlobsRef.current[seed.id] = generateDemoWavBlob(seed);
-      }
-    });
-
-    (async () => {
-      try {
-        if (navigator.storage?.persist) {
-          const ok = await navigator.storage.persist();
-          if (alive) setPersistGranted(Boolean(ok));
-        }
-      } catch {
-        // Ignore
-      }
-
-      const savedMeta = await vaultGetAllMeta();
-      if (!alive || !savedMeta.length) return;
-      let totalSize = 0;
-      const hydrated = savedMeta.map((m) => {
-        totalSize += m.fileSize || 0;
-        let coverUrl = null;
-        if (m.coverBlob instanceof Blob) {
-          coverUrl = URL.createObjectURL(m.coverBlob);
-          coverUrlsRef.current[m.id] = coverUrl;
-        }
-        return { ...m, coverUrl, source: 'local' };
-      });
-      setVaultBytes(totalSize);
-      setTracks((prev) => {
-        const existingIds = new Set(prev.map((x) => x.id));
-        const toAdd = hydrated.filter((x) => !existingIds.has(x.id));
-        return [...toAdd, ...prev];
-      });
-      setQueueIds((prev) => {
-        const existingIds = new Set(prev);
-        const toAdd = hydrated.map((x) => x.id).filter((id) => !existingIds.has(id));
-        return [...prev, ...toAdd];
-      });
-    })();
-
-    return () => {
-      alive = false;
-      Object.values(coverUrlsRef.current).forEach((u) => URL.revokeObjectURL(u));
-    };
-  }, []);
-
-  // Battery Telemetry
-  useEffect(() => {
-    let bat = null;
-    const sync = () => {
-      if (bat) setBatteryInfo({ level: bat.level, charging: bat.charging });
-    };
-    if (navigator.getBattery) {
-      navigator
-        .getBattery()
-        .then((b) => {
-          bat = b;
-          sync();
-          b.addEventListener('levelchange', sync);
-          b.addEventListener('chargingchange', sync);
-        })
-        .catch(() => {});
-    }
-    return () => {
-      if (bat) {
-        bat.removeEventListener('levelchange', sync);
-        bat.removeEventListener('chargingchange', sync);
-      }
-    };
-  }, []);
-
-  // 3-Act Opening Sequence Timer
+  // Automatic 3-Act Opening Sequence
   useEffect(() => {
     if (openingAct === 0) return;
     if (openingAct === 1) {
@@ -2185,23 +2258,190 @@ function PulseAudioCore() {
     }
   }, [openingAct]);
 
-  // Apply Live DSP Params
+  // Hydrate Offline Vault & Request OS Storage Persistence
+  useEffect(() => {
+    let mounted = true;
+    if (navigator.storage?.persist) {
+      navigator.storage
+        .persist()
+        .then((ok) => {
+          if (mounted) setPersistGranted(Boolean(ok));
+        })
+        .catch(() => {});
+    }
+
+    vaultGetAllMeta().then((savedMetas) => {
+      if (!mounted || !savedMetas.length) return;
+      let bytes = 0;
+      const hydrated = savedMetas.map((m) => {
+        bytes += m.fileSize || 0;
+        let coverUrl = null;
+        if (m.coverBlob instanceof Blob) {
+          coverUrl = URL.createObjectURL(m.coverBlob);
+          coverUrlsRef.current[m.id] = coverUrl;
+        }
+        return { ...m, coverUrl };
+      });
+      setVaultBytes(bytes);
+      setTracks((prev) => {
+        const existingIds = new Set(prev.map((x) => x.id));
+        const fresh = hydrated.filter((h) => !existingIds.has(h.id));
+        return [...fresh, ...prev];
+      });
+      setQueueIds((prev) => {
+        const existing = new Set(prev);
+        const freshIds = hydrated.map((h) => h.id).filter((id) => !existing.has(id));
+        return [...freshIds, ...prev];
+      });
+    });
+
+    if (navigator.getBattery) {
+      navigator
+        .getBattery()
+        .then((bat) => {
+          if (!mounted) return;
+          const syncBat = () => setBatteryInfo({ level: bat.level, charging: bat.charging });
+          syncBat();
+          bat.addEventListener('levelchange', syncBat);
+          bat.addEventListener('chargingchange', syncBat);
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      mounted = false;
+      Object.values(coverUrlsRef.current).forEach((u) => URL.revokeObjectURL(u));
+      engineRef.current?.destroy();
+    };
+  }, []);
+
+  // Check Platform Biometrics & Auto-Migrate Legacy Plaintext PIN to Salted SHA-256
+  useEffect(() => {
+    let alive = true;
+    checkPlatformBiometrics().then((ok) => {
+      if (alive) setBioSupported(ok);
+    });
+    if (prefs.pinCode && !prefs.pinHash) {
+      const salt = generateRandomHex(16);
+      hashPinSalted(prefs.pinCode, salt).then((digest) => {
+        if (!alive) return;
+        setPrefs((p) => ({ ...p, pinSalt: salt, pinHash: digest, pinCode: '' }));
+      });
+    }
+    return () => {
+      alive = false;
+    };
+  }, [prefs.pinCode, prefs.pinHash]);
+
+  // Brute-Force Lockout Countdown Ticker
+  useEffect(() => {
+    if (!lockoutUntil) {
+      setLockoutSec(0);
+      return;
+    }
+    const tick = () => {
+      const rem = Math.ceil((lockoutUntil - Date.now()) / 1000);
+      if (rem <= 0) {
+        setLockoutUntil(0);
+        setLockoutSec(0);
+        setFailedPinCount(0);
+      } else {
+        setLockoutSec(rem);
+      }
+    };
+    tick();
+    const iv = setInterval(tick, 500);
+    return () => clearInterval(iv);
+  }, [lockoutUntil]);
+
+  // Background Auto-Lock Watcher
+  useEffect(() => {
+    if (!hasVaultSecurity || !prefs.autoLockMinutes) return;
+    const onVis = () => {
+      if (document.hidden) {
+        hiddenAtRef.current = Date.now();
+      } else if (hiddenAtRef.current > 0) {
+        const elapsedMs = Date.now() - hiddenAtRef.current;
+        hiddenAtRef.current = 0;
+        if (elapsedMs >= prefs.autoLockMinutes * 60 * 1000) {
+          setLocked(true);
+          setPinEntry('');
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [hasVaultSecurity, prefs.autoLockMinutes]);
+
+  // Live DSP Parameter Sync
   useEffect(() => {
     engineRef.current?.applyDsp(dsp, prefs, volume, muted, effectivePowerTier === 'saver');
   }, [dsp, prefs, volume, muted, effectivePowerTier]);
 
-  // ---------------- PLAYBACK ACTIONS ----------------
+  // ---------------- SECURITY HANDLERS ----------------
+  const handleBiometricUnlock = useCallback(async () => {
+    if (!prefs.biometricCredId || bioBusy) return;
+    setBioBusy(true);
+    try {
+      const ok = await verifyHardwareBiometric(prefs.biometricCredId);
+      if (ok) {
+        triggerHaptic([10, 20, 10]);
+        setLocked(false);
+        setPinEntry('');
+        setFailedPinCount(0);
+        setLockoutUntil(0);
+        showToast('Biometric Vault Unlocked');
+      }
+    } catch {
+      showToast('Fingerprint cancelled or unavailable');
+    } finally {
+      setBioBusy(false);
+    }
+  }, [prefs.biometricCredId, bioBusy, triggerHaptic, showToast]);
+
+  const handleEnrollBiometric = useCallback(async () => {
+    if (bioBusy) return;
+    setBioBusy(true);
+    try {
+      const credId = await registerHardwareBiometric();
+      triggerHaptic([12, 24, 12]);
+      setPrefs((p) => ({ ...p, biometricCredId: credId }));
+      showToast('Hardware Fingerprint Linked');
+    } catch (err) {
+      showToast(err?.message || 'Biometric setup requires HTTPS device');
+    } finally {
+      setBioBusy(false);
+    }
+  }, [bioBusy, triggerHaptic, showToast]);
+
+  const handleSaveSecurePin = useCallback(async () => {
+    if (pinDraft.length !== 4) {
+      showToast('Enter exactly 4 digits');
+      return;
+    }
+    const salt = generateRandomHex(16);
+    const digest = await hashPinSalted(pinDraft, salt);
+    setPrefs((p) => ({ ...p, pinSalt: salt, pinHash: digest, pinCode: '' }));
+    setPinDraft('');
+    triggerHaptic(14);
+    showToast('SHA-256 Salted Vault PIN Saved');
+  }, [pinDraft, triggerHaptic, showToast]);
+
+  // ---------------- AUDIO BLOB & PLAYBACK CONTROLS ----------------
   const getTrackBlob = useCallback(async (track) => {
     if (!track) return null;
     if (track.source === 'demo') {
       if (!demoBlobsRef.current[track.id]) {
-        const seed = DEMO_TRACK_SEEDS.find((s) => s.id === track.id);
-        if (seed) demoBlobsRef.current[track.id] = generateDemoWavBlob(seed);
+        demoBlobsRef.current[track.id] = generateDemoWavBlob(track);
       }
-      return demoBlobsRef.current[track.id] || null;
+      return demoBlobsRef.current[track.id];
     }
-    if (memoryBlobsRef.current[track.id]) return memoryBlobsRef.current[track.id];
-    return await vaultGetBlob(track.id);
+    if (memoryBlobsRef.current[track.id]) {
+      return memoryBlobsRef.current[track.id];
+    }
+    const fromDb = await vaultGetBlob(track.id);
+    if (fromDb) return fromDb;
+    return null;
   }, []);
 
   const playTrackById = useCallback(
@@ -2216,7 +2456,6 @@ function PulseAudioCore() {
       setLoopB(null);
       listenLoggedRef.current[id] = false;
 
-      // Auto-restore Pinned FX if saved for this track
       const pinned = pinnedFxMap[id];
       const nextDsp = pinned ? { ...DEFAULT_DSP, ...pinned } : dsp;
       if (pinned) {
@@ -2291,13 +2530,16 @@ function PulseAudioCore() {
     playTrackById(queueIds[prevIdx], true);
   }, [triggerHaptic, queueIds, currentTrackId, playTrackById]);
 
-  const handleSeek = useCallback((sec) => {
-    const el = engineRef.current.getActiveEl();
-    if (el && el.src) {
-      el.currentTime = clamp(sec, 0, el.duration || duration || 1);
-    }
-    setCurrentTime(sec);
-  }, [duration]);
+  const handleSeek = useCallback(
+    (sec) => {
+      const el = engineRef.current.getActiveEl();
+      if (el && el.src) {
+        el.currentTime = clamp(sec, 0, el.duration || duration || 1);
+      }
+      setCurrentTime(sec);
+    },
+    [duration]
+  );
 
   // Playback Progress, A-B Loop, Sleep Wind-Down & Limiter GR Poller
   useEffect(() => {
@@ -2311,18 +2553,15 @@ function PulseAudioCore() {
         if (dur > 0) setDuration(dur);
         setIsPlaying(!el.paused);
 
-        // Log Weekly Anthem listen past 40%
         if (dur > 0 && ct / dur >= 0.4 && currentTrack && !listenLoggedRef.current[currentTrack.id]) {
           listenLoggedRef.current[currentTrack.id] = true;
           setListenHistory((prev) => [...prev, { trackId: currentTrack.id, ts: Date.now() }]);
         }
 
-        // A-B Loop Enforcement
         if (loopEnabled && loopA !== null && loopB !== null && loopB > loopA + 0.4 && ct >= loopB) {
           el.currentTime = loopA;
         }
 
-        // Track End Handling
         if (dur > 1 && ct >= dur - 0.18 && !el.paused) {
           if (sleepFinishTrack) {
             el.pause();
@@ -2341,12 +2580,10 @@ function PulseAudioCore() {
         }
       }
 
-      // Live Brickwall Limiter GR Meter
       if (eng) {
         setLimiterGr(eng.getGainReduction());
       }
 
-      // Sleep Timer & 45s Wind-Down Curve
       if (sleepEndAt) {
         const remaining = (sleepEndAt - Date.now()) / 1000;
         if (remaining <= 0) {
@@ -2400,7 +2637,7 @@ function PulseAudioCore() {
     }
   }, [prefs.mediaSession, currentTrack, isPlaying, handleTogglePlay, handleNext, handlePrev]);
 
-  // Global Keyboard Shortcuts (Space, Ctrl+K, Z, Escape)
+  // Global Keyboard Shortcuts
   useEffect(() => {
     const onKey = (e) => {
       const tag = (e.target?.tagName || '').toLowerCase();
@@ -2432,7 +2669,38 @@ function PulseAudioCore() {
     return () => window.removeEventListener('keydown', onKey);
   }, [handleTogglePlay]);
 
-  // ---------------- VIBE MODES, PRESETS & STUDIO ACTIONS ----------------
+  // ---------------- QUEUE, VIBE MODES & STUDIO ACTIONS ----------------
+  const moveQueueItem = (idx, delta) => {
+    const target = idx + delta;
+    if (target < 0 || target >= queueIds.length) return;
+    setQueueIds((prev) => {
+      const next = [...prev];
+      const [item] = next.splice(idx, 1);
+      next.splice(target, 0, item);
+      return next;
+    });
+  };
+
+  const smartFillQueue = () => {
+    if (!currentTrack) return;
+    const sameMood = tracks.filter((t) => t.mood === currentTrack.mood && !queueIds.includes(t.id));
+    const fallback = tracks.filter((t) => !queueIds.includes(t.id));
+    const picks = (sameMood.length ? sameMood : fallback).map((t) => t.id);
+    if (!picks.length) {
+      showToast('All library tracks are already queued');
+      return;
+    }
+    setQueueIds((prev) => [...prev, ...picks]);
+    showToast(`Smart Fill added ${picks.length} matching track${picks.length > 1 ? 's' : ''}`);
+  };
+
+  const saveQueueAsPlaylist = () => {
+    if (!queueIds.length) return;
+    const name = `Session ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    setPlaylists((prev) => [{ id: `pl-${Date.now()}`, name, trackIds: [...queueIds] }, ...prev]);
+    showToast(`Saved Queue as "${name}"`);
+  };
+
   const applyVibeMode = useCallback(
     (vibeId) => {
       triggerHaptic(12);
@@ -2493,20 +2761,46 @@ function PulseAudioCore() {
   const applyMasterRigPreset = (preset) => {
     triggerHaptic(14);
     if (preset === 'flagship') {
-      setPrefs((p) => ({ ...p, pureOled: true, auraIntensity: 0.8, spectrumFps: 60, haptics: true, powerTier: 'full', bootOpening: true }));
+      setPrefs((p) => ({
+        ...p,
+        pureOled: true,
+        auraIntensity: 0.8,
+        spectrumFps: 60,
+        haptics: true,
+        powerTier: 'full',
+        bootOpening: true,
+      }));
       showToast('Master Rig · Flagship');
     } else if (preset === 'balanced') {
-      setPrefs((p) => ({ ...p, pureOled: true, auraIntensity: 0.55, spectrumFps: 60, haptics: true, powerTier: 'auto', bootOpening: true }));
+      setPrefs((p) => ({
+        ...p,
+        pureOled: true,
+        auraIntensity: 0.55,
+        spectrumFps: 60,
+        haptics: true,
+        powerTier: 'auto',
+        bootOpening: true,
+      }));
       showToast('Master Rig · Balanced');
     } else {
-      setPrefs((p) => ({ ...p, pureOled: true, auraIntensity: 0.25, spectrumFps: 30, haptics: false, powerTier: 'eco', bootOpening: false }));
+      setPrefs((p) => ({
+        ...p,
+        pureOled: true,
+        auraIntensity: 0.25,
+        spectrumFps: 30,
+        haptics: false,
+        powerTier: 'eco',
+        bootOpening: false,
+      }));
       showToast('Master Rig · Pure Minimal');
     }
   };
 
   // ---------------- LOCAL AUDIO IMPORT & REAL PCM ANALYSIS ----------------
   const handleImportFiles = async (fileList) => {
-    const files = Array.from(fileList || []).filter((f) => f.type.startsWith('audio/') || /\.(mp3|wav|flac|m4a|ogg|aac)$/i.test(f.name));
+    const files = Array.from(fileList || []).filter(
+      (f) => f.type.startsWith('audio/') || /\.(mp3|wav|flac|m4a|ogg|aac)$/i.test(f.name)
+    );
     if (!files.length) return;
     showToast(`Importing ${files.length} audio file${files.length > 1 ? 's' : ''}...`);
     setIsAnalyzing(true);
@@ -2614,118 +2908,142 @@ function PulseAudioCore() {
     showToast('Exported PULSE AUDIO Rig JSON');
   };
 
-  const handleCopyConfig = () => {
+  const handleCopyConfig = async () => {
     try {
       const payload = JSON.stringify({ prefs, dsp, pinnedFxMap, playlists }, null, 2);
-      const ta = document.createElement('textarea');
-      ta.value = payload;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
+      await navigator.clipboard.writeText(payload);
       showToast('Copied Rig JSON to Clipboard');
     } catch {
-      showToast('Copy unavailable in this browser');
+      showToast('Clipboard blocked — use Export JSON');
     }
   };
 
-  const handleImportConfig = async (file) => {
+  const handleImportConfig = (file) => {
     if (!file) return;
-    try {
-      const parsed = JSON.parse(await file.text());
-      if (parsed.prefs) setPrefs((p) => ({ ...p, ...parsed.prefs }));
-      if (parsed.dsp) setDsp((d) => ({ ...d, ...parsed.dsp }));
-      if (parsed.pinnedFxMap) setPinnedFxMap(parsed.pinnedFxMap);
-      if (parsed.playlists) setPlaylists(parsed.playlists);
-      showToast('Restored PULSE AUDIO Rig JSON');
-    } catch {
-      showToast('Invalid JSON backup file');
-    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || '{}'));
+        if (parsed.prefs) setPrefs((p) => ({ ...p, ...parsed.prefs }));
+        if (parsed.dsp) setDsp((d) => ({ ...d, ...parsed.dsp }));
+        if (parsed.pinnedFxMap) setPinnedFxMap(parsed.pinnedFxMap);
+        if (parsed.playlists) setPlaylists(parsed.playlists);
+        showToast('Imported PULSE AUDIO Rig JSON');
+      } catch {
+        showToast('Invalid JSON backup file');
+      }
+    };
+    reader.readAsText(file);
   };
 
-  // ---------------- QUEUE HELPERS ----------------
-  const moveQueueItem = (idx, dir) => {
-    const nextIdx = idx + dir;
-    if (nextIdx < 0 || nextIdx >= queueIds.length) return;
-    setQueueIds((prev) => {
-      const copy = [...prev];
-      const [item] = copy.splice(idx, 1);
-      copy.splice(nextIdx, 0, item);
-      return copy;
-    });
-  };
-
-  const saveQueueAsPlaylist = () => {
-    const name = `Queue Mix ${playlists.length + 1}`;
-    setPlaylists((prev) => [{ id: `pl-${Date.now()}`, name, trackIds: [...queueIds] }, ...prev]);
-    showToast(`Saved "${name}"`);
-  };
-
-  const smartFillQueue = () => {
-    const mood = currentTrack?.mood;
-    const matches = tracks.filter((t) => t.mood === mood && !queueIds.includes(t.id)).map((t) => t.id);
-    const extras = tracks.filter((t) => !queueIds.includes(t.id) && !matches.includes(t.id)).map((t) => t.id);
-    const add = [...matches, ...extras];
-    if (!add.length) {
-      showToast('All library tracks are already queued');
-      return;
-    }
-    setQueueIds((prev) => [...prev, ...add]);
-    showToast(`Smart Filled ${add.length} matching track${add.length > 1 ? 's' : ''}`);
-  };
-
-  // ---------------- PIN LOCK SCREEN ----------------
-  if (locked && prefs.pinCode) {
-    const pressDigit = (d) => {
+  // ---------------- HARDWARE BIOMETRIC & SHA-256 PIN BOOT GATE ----------------
+  if (locked && hasVaultSecurity) {
+    const pressDigit = async (d) => {
+      if (lockoutSec > 0 || !prefs.pinHash) return;
       triggerHaptic(10);
       const next = (pinEntry + d).slice(0, 4);
       setPinEntry(next);
       if (next.length === 4) {
-        if (next === prefs.pinCode) {
+        const candidateHash = await hashPinSalted(next, prefs.pinSalt || '');
+        if (candidateHash === prefs.pinHash) {
           setLocked(false);
           setPinEntry('');
+          setFailedPinCount(0);
+          setLockoutUntil(0);
           showToast('PULSE AUDIO Vault Unlocked');
         } else {
-          setTimeout(() => setPinEntry(''), 280);
-          showToast('Incorrect 4-Digit PIN');
+          const nextFails = failedPinCount + 1;
+          setFailedPinCount(nextFails);
+          setTimeout(() => setPinEntry(''), 260);
+          if (nextFails >= 5) {
+            setLockoutUntil(Date.now() + 30 * 1000);
+            showToast('5 failed attempts · Locked for 30s');
+          } else {
+            showToast(`Incorrect PIN (${5 - nextFails} left)`);
+          }
         }
       }
     };
+
     return (
-      <div className="min-h-[100dvh] bg-black text-white flex flex-col items-center justify-center p-6 select-none">
-        <PulseLogoMark accent={activeAccent} size={48} />
-        <div className="mt-4 text-xs font-mono uppercase tracking-[0.26em] text-white/60">PULSE AUDIO · VAULT LOCK</div>
-        <div className="flex gap-3 my-6">
-          {[0, 1, 2, 3].map((i) => (
-            <div
-              key={i}
-              className="w-3.5 h-3.5 rounded-full border transition-all"
-              style={{
-                borderColor: activeAccent,
-                backgroundColor: pinEntry.length > i ? activeAccent : 'transparent',
-                boxShadow: pinEntry.length > i ? `0 0 12px ${activeAccent}` : 'none',
-              }}
-            />
-          ))}
+      <div
+        className="min-h-[100dvh] bg-black text-white flex flex-col items-center justify-center p-6 select-none relative overflow-hidden"
+        style={{
+          background: `radial-gradient(circle at 50% 24%, rgba(${theme.rgb}, 0.22) 0%, #000000 68%)`,
+        }}
+      >
+        <PulseLogoMark accent={activeAccent} size={52} />
+        <div className="mt-4 text-xs font-mono uppercase tracking-[0.26em] text-white/75">
+          PULSE AUDIO · PRIVATE VAULT
         </div>
-        <div className="grid grid-cols-3 gap-3 w-64">
-          {['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'].map((k, idx) =>
-            k === '' ? (
-              <div key={idx} />
+        <div className="mt-1 text-[10px] font-mono text-white/40">
+          {prefs.biometricCredId ? 'Hardware Biometric + SHA-256 Guard' : 'Salted SHA-256 PIN Guard'}
+        </div>
+
+        {prefs.biometricCredId && (
+          <button
+            type="button"
+            disabled={bioBusy}
+            onClick={handleBiometricUnlock}
+            className="mt-6 px-5 py-3 rounded-2xl border flex items-center gap-3 text-xs font-mono uppercase tracking-[0.16em] active:scale-95 transition cursor-pointer disabled:opacity-50"
+            style={{
+              backgroundColor: `rgba(${theme.rgb}, 0.16)`,
+              borderColor: activeAccent,
+              color: theme.soft,
+              boxShadow: `0 0 24px rgba(${theme.rgb}, 0.28)`,
+            }}
+          >
+            <FingerprintMark accent={activeAccent} size={24} />
+            {bioBusy ? 'Scanning Sensor...' : 'Unlock with Fingerprint'}
+          </button>
+        )}
+
+        {prefs.pinHash && (
+          <>
+            <div className="flex gap-3 my-6">
+              {[0, 1, 2, 3].map((i) => (
+                <div
+                  key={i}
+                  className="w-3.5 h-3.5 rounded-full border transition-all"
+                  style={{
+                    borderColor: lockoutSec > 0 ? '#ef4444' : activeAccent,
+                    backgroundColor: pinEntry.length > i ? activeAccent : 'transparent',
+                    boxShadow: pinEntry.length > i ? `0 0 12px ${activeAccent}` : 'none',
+                  }}
+                />
+              ))}
+            </div>
+
+            {lockoutSec > 0 ? (
+              <div className="px-4 py-3 rounded-2xl bg-red-500/15 border border-red-400/40 text-xs font-mono text-red-200 text-center">
+                Security Cooldown · Retry in {lockoutSec}s
+              </div>
             ) : (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => (k === '⌫' ? setPinEntry((p) => p.slice(0, -1)) : pressDigit(k))}
-                className="h-14 rounded-2xl bg-white/[0.05] border border-white/10 text-lg font-mono active:scale-95 transition cursor-pointer"
-              >
-                {k}
-              </button>
-            )
-          )}
-        </div>
+              <div className="grid grid-cols-3 gap-3 w-64">
+                {['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'].map((k, idx) =>
+                  k === '' ? (
+                    <div key={idx} />
+                  ) : (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => (k === '⌫' ? setPinEntry((p) => p.slice(0, -1)) : pressDigit(k))}
+                      className="h-14 rounded-2xl bg-white/[0.05] border border-white/10 text-lg font-mono active:scale-95 transition cursor-pointer"
+                    >
+                      {k}
+                    </button>
+                  )
+                )}
+              </div>
+            )}
+          </>
+        )}
+
+        {toast && (
+          <div className="fixed bottom-8 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-zinc-900/95 border border-white/15 text-[11px] font-mono text-white">
+            {toast}
+          </div>
+        )}
       </div>
     );
   }
@@ -2810,7 +3128,8 @@ function PulseAudioCore() {
               </span>
             </div>
             <div className="text-[9px] font-mono text-white/45 truncate">
-              {DEVICE_PROFILES[prefs.deviceProfile]?.label || 'USB-C IEM'} · {(engineRef.current.sampleRate / 1000).toFixed(1)}kHz ·{' '}
+              {DEVICE_PROFILES[prefs.deviceProfile]?.label || 'USB-C IEM'} ·{' '}
+              {(engineRef.current.sampleRate / 1000).toFixed(1)}kHz ·{' '}
               <span style={{ color: theme.soft }}>{theme.label}</span>
             </div>
           </div>
@@ -2923,7 +3242,6 @@ function PulseAudioCore() {
                   }}
                   className="relative w-[264px] h-[264px] sm:w-[300px] sm:h-[300px] flex items-center justify-center my-1 touch-pan-y select-none"
                 >
-                  {/* Reactive Outer Halo */}
                   <div
                     className="absolute inset-0 rounded-full transition-all duration-700 pointer-events-none"
                     style={{
@@ -2933,7 +3251,6 @@ function PulseAudioCore() {
                     }}
                   />
 
-                  {/* Spinning Grooved Platter */}
                   <div
                     className={`w-[244px] h-[244px] sm:w-[276px] sm:h-[276px] rounded-full relative flex items-center justify-center border border-white/10 shadow-2xl ${
                       effectivePowerTier !== 'saver' ? 'pulse-vinyl-spin' : ''
@@ -2943,7 +3260,6 @@ function PulseAudioCore() {
                         'repeating-radial-gradient(circle at center, #0d0d12 0px, #0d0d12 2px, #16161d 3px, #0a0a0e 5px)',
                     }}
                   >
-                    {/* Subtle Metallic Specular Sheen */}
                     <div
                       className="absolute inset-0 rounded-full pointer-events-none"
                       style={{
@@ -2952,7 +3268,6 @@ function PulseAudioCore() {
                       }}
                     />
 
-                    {/* Circular Center Record Label (compact = no text clipping) */}
                     <div
                       className="w-[102px] h-[102px] sm:w-[114px] sm:h-[114px] rounded-full overflow-hidden border-2 relative shadow-xl transition-colors duration-700"
                       style={{ borderColor: activeAccent }}
@@ -3123,102 +3438,35 @@ function PulseAudioCore() {
                   );
                 })}
               </div>
-
-              {/* Interactive Color Swipe Strip (Swipe Left/Right or Tap Signature Purple Shades & Lyric Auto) */}
-              <div
-                onPointerDown={(e) => {
-                  colorSwipeXRef.current = e.clientX;
-                }}
-                onPointerUp={(e) => {
-                  if (colorSwipeXRef.current === null) return;
-                  const dx = e.clientX - colorSwipeXRef.current;
-                  colorSwipeXRef.current = null;
-                  if (Math.abs(dx) > 28) {
-                    cyclePurpleShade(dx < 0 ? 1 : -1);
-                  }
-                }}
-                className="w-full max-w-md mt-3 pulse-card rounded-2xl px-2.5 py-2 flex items-center justify-between gap-2 touch-pan-y select-none"
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => cyclePurpleShade(-1)}
-                    className="w-6 h-6 rounded-lg bg-white/[0.04] flex items-center justify-center text-white/55 hover:text-white cursor-pointer"
-                    aria-label="Previous Shade"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                  </button>
-                  <span className="text-[9px] font-mono uppercase tracking-[0.12em] text-white/50 hidden sm:inline">
-                    Shade
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    {PURPLE_SHADE_ORDER.map((shadeId) => {
-                      const sh = PURPLE_SHADES[shadeId];
-                      const selected = !prefs.lyricReactive && prefs.purpleShade === shadeId;
-                      const isHome = prefs.purpleShade === shadeId;
-                      return (
-                        <button
-                          key={shadeId}
-                          type="button"
-                          onClick={() => {
-                            triggerHaptic(8);
-                            setPrefs((p) => ({ ...p, purpleShade: shadeId, lyricReactive: false }));
-                            showToast(`Signature Shade · ${sh.name}`);
-                          }}
-                          className="w-5 h-5 rounded-full transition-transform active:scale-90 cursor-pointer"
-                          style={{
-                            backgroundColor: sh.accent,
-                            boxShadow: selected
-                              ? `0 0 0 2px #000, 0 0 0 3.5px ${sh.accent}, 0 0 12px ${sh.accent}`
-                              : isHome
-                              ? '0 0 0 1.5px rgba(255,255,255,0.45)'
-                              : 'none',
-                            transform: selected ? 'scale(1.12)' : 'scale(1)',
-                          }}
-                          aria-label={sh.name}
-                        />
-                      );
-                    })}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => cyclePurpleShade(1)}
-                    className="w-6 h-6 rounded-lg bg-white/[0.04] flex items-center justify-center text-white/55 hover:text-white cursor-pointer"
-                    aria-label="Next Shade"
-                  >
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic(8);
-                    setPrefs((p) => {
-                      const next = !p.lyricReactive;
-                      showToast(next ? 'Lyric-Reactive Colors · ON' : `Locked · ${PURPLE_SHADES[p.purpleShade]?.name}`);
-                      return { ...p, lyricReactive: next };
-                    });
-                  }}
-                  className={`px-2.5 py-1 rounded-lg text-[9px] font-mono uppercase tracking-[0.12em] flex items-center gap-1 shrink-0 transition cursor-pointer ${
-                    prefs.lyricReactive ? 'pulse-btn-active font-semibold' : 'bg-white/[0.05] border border-white/10 text-white/55'
-                  }`}
-                >
-                  <Sparkles className="w-3 h-3" /> Auto
-                </button>
-              </div>
             </div>
 
-            {/* Right Column: Lyric-Reactive Theme Indicator + Clickable Synced Lyrics */}
+            {/* Right Column: Swipeable Lyric-Reactive Theme Pill + Clickable Synced Lyrics */}
             <div className="lg:col-span-5 pulse-card rounded-2xl p-4 sm:p-5 space-y-3.5">
               <div className="flex items-center justify-between gap-2">
                 <button
                   type="button"
+                  onPointerDown={(e) => {
+                    colorSwipeXRef.current = e.clientX;
+                  }}
+                  onPointerUp={(e) => {
+                    if (colorSwipeXRef.current === null) return;
+                    const dx = e.clientX - colorSwipeXRef.current;
+                    colorSwipeXRef.current = null;
+                    if (Math.abs(dx) > 26) {
+                      cyclePurpleShade(dx < 0 ? 1 : -1);
+                    }
+                  }}
                   onClick={() => {
                     triggerHaptic(8);
-                    setPrefs((p) => ({ ...p, lyricReactive: !p.lyricReactive }));
+                    setPrefs((p) => {
+                      const next = !p.lyricReactive;
+                      showToast(
+                        next ? 'Lyric-Reactive Colors · ON' : `Locked · ${PURPLE_SHADES[p.purpleShade]?.name}`
+                      );
+                      return { ...p, lyricReactive: next };
+                    });
                   }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-mono uppercase tracking-[0.12em] border transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-mono uppercase tracking-[0.12em] border transition cursor-pointer touch-pan-y select-none"
                   style={{
                     borderColor: prefs.lyricReactive ? activeAccent : 'rgba(255,255,255,0.14)',
                     backgroundColor: prefs.lyricReactive ? `rgba(${theme.rgb}, 0.16)` : 'rgba(255,255,255,0.03)',
@@ -3226,7 +3474,9 @@ function PulseAudioCore() {
                   }}
                 >
                   <Sparkles className="w-3 h-3" />
-                  {prefs.lyricReactive ? `Lyric Reactive · ${theme.label}` : `Locked · ${PURPLE_SHADES[prefs.purpleShade]?.name}`}
+                  {prefs.lyricReactive
+                    ? `Lyric Reactive · ${theme.label}`
+                    : `Locked · ${PURPLE_SHADES[prefs.purpleShade]?.name}`}
                 </button>
                 <span className="text-[10px] font-mono text-white/40">{currentTrack.mood}</span>
               </div>
@@ -3250,7 +3500,9 @@ function PulseAudioCore() {
                           setCurrentTime(line.time + 0.05);
                         }}
                         className={`w-full text-left transition-all duration-300 cursor-pointer rounded-xl px-2.5 py-2 flex items-center gap-2.5 ${
-                          active ? 'text-white text-sm sm:text-base font-medium' : 'text-white/45 text-xs sm:text-sm hover:text-white/75'
+                          active
+                            ? 'text-white text-sm sm:text-base font-medium'
+                            : 'text-white/45 text-xs sm:text-sm hover:text-white/75'
                         }`}
                         style={
                           active
@@ -3287,7 +3539,6 @@ function PulseAudioCore() {
         {/* ======================== PAGE 2: SMART LIBRARY ======================== */}
         {activePage === 'library' && (
           <div className="space-y-4">
-            {/* Search & Action Row */}
             <div className="flex flex-col sm:flex-row gap-2.5">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 text-white/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -3318,7 +3569,6 @@ function PulseAudioCore() {
               </div>
             </div>
 
-            {/* Source Tabs */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-white/[0.04] border border-white/10">
                 {[
@@ -3344,7 +3594,6 @@ function PulseAudioCore() {
               </span>
             </div>
 
-            {/* Smart Mood Pills */}
             {libraryTab !== 'playlists' && (
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
                 {[
@@ -3368,7 +3617,6 @@ function PulseAudioCore() {
               </div>
             )}
 
-            {/* #1 Weekly Anthem Spotlight Card */}
             {libraryTab !== 'playlists' && weeklyAnthem.track && (
               <div
                 className="rounded-2xl p-3.5 border flex items-center justify-between gap-3"
@@ -3407,7 +3655,6 @@ function PulseAudioCore() {
               </div>
             )}
 
-            {/* Playlists View */}
             {libraryTab === 'playlists' ? (
               <div className="space-y-3">
                 <div className="flex gap-2">
@@ -3423,7 +3670,11 @@ function PulseAudioCore() {
                     onClick={() => {
                       if (!newPlaylistName.trim()) return;
                       setPlaylists((prev) => [
-                        { id: `pl-${Date.now()}`, name: newPlaylistName.trim(), trackIds: currentTrack ? [currentTrack.id] : [] },
+                        {
+                          id: `pl-${Date.now()}`,
+                          name: newPlaylistName.trim(),
+                          trackIds: currentTrack ? [currentTrack.id] : [],
+                        },
                         ...prev,
                       ]);
                       setNewPlaylistName('');
@@ -3459,7 +3710,6 @@ function PulseAudioCore() {
                 </div>
               </div>
             ) : (
-              /* Track List */
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                 {filteredTracks.map((t) => {
                   const active = t.id === currentTrackId;
@@ -3476,7 +3726,13 @@ function PulseAudioCore() {
                         onClick={() => playTrackById(t.id, true)}
                         className="w-12 h-12 rounded-xl overflow-hidden border border-white/15 shrink-0 relative cursor-pointer"
                       >
-                        <EditorialArtwork type={t.artType} accent={activeAccent} title={t.title} coverUrl={t.coverUrl} compact />
+                        <EditorialArtwork
+                          type={t.artType}
+                          accent={activeAccent}
+                          title={t.title}
+                          coverUrl={t.coverUrl}
+                          compact
+                        />
                         {active && (
                           <div className="absolute inset-0 bg-black/45 flex items-center justify-center">
                             {isPlaying ? <Pause className="w-4 h-4 text-white" /> : <Play className="w-4 h-4 text-white" />}
@@ -3547,7 +3803,6 @@ function PulseAudioCore() {
         {/* ======================== PAGE 3: STUDIO CONSOLE ======================== */}
         {activePage === 'studio' && (
           <div className="space-y-4">
-            {/* Context-Aware Smart Mastering Match Banner */}
             {smartMatch && (
               <div
                 className="rounded-2xl p-3.5 border flex items-center justify-between gap-3"
@@ -3575,7 +3830,6 @@ function PulseAudioCore() {
               </div>
             )}
 
-            {/* Fixed Studio Header: Signal Chain Chips + Pin FX */}
             <div className="pulse-card rounded-2xl p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap gap-1.5">
@@ -3621,7 +3875,6 @@ function PulseAudioCore() {
                 </button>
               </div>
 
-              {/* 3 Segmented Sub-Tabs */}
               <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-black/50 border border-white/10">
                 {[
                   { id: 'eq', label: 'EQ & Tone' },
@@ -3645,13 +3898,11 @@ function PulseAudioCore() {
               </div>
             </div>
 
-            {/* SUB-TAB 1: EQ & TONE */}
             {studioTab === 'eq' && (
               <div className="space-y-4">
                 <div className="pulse-card rounded-2xl p-4 space-y-4">
                   <EqResponseCurve eq={dsp.eq} accent={activeAccent} />
 
-                  {/* EQ Presets */}
                   <div className="flex flex-wrap gap-1.5">
                     {Object.entries(EQ_PRESETS).map(([k, p]) => (
                       <button
@@ -3669,7 +3920,6 @@ function PulseAudioCore() {
                     ))}
                   </div>
 
-                  {/* 5 Vertical Console Faders */}
                   <div className="grid grid-cols-5 gap-1 pt-2">
                     {EQ_BANDS.map((b, idx) => (
                       <VerticalFader
@@ -3690,7 +3940,6 @@ function PulseAudioCore() {
                   </div>
                 </div>
 
-                {/* Sub-Bass Exciter + Brickwall Limiter Meter */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div className="pulse-card rounded-2xl p-4 space-y-3">
                     <div className="flex items-center justify-between">
@@ -3720,7 +3969,9 @@ function PulseAudioCore() {
                     <div className="flex items-center justify-between">
                       <div>
                         <div className="text-xs font-semibold">Brickwall Peak Limiter</div>
-                        <div className="text-[10px] font-mono text-white/45">Ceiling {prefs.limiterCeiling.toFixed(1)} dB</div>
+                        <div className="text-[10px] font-mono text-white/45">
+                          Ceiling {prefs.limiterCeiling.toFixed(1)} dB
+                        </div>
                       </div>
                       <span className="text-xs font-mono" style={{ color: activeAccent }}>
                         GR -{limiterGr.toFixed(1)} dB
@@ -3740,7 +3991,6 @@ function PulseAudioCore() {
               </div>
             )}
 
-            {/* SUB-TAB 2: FX & SPATIAL */}
             {studioTab === 'fx' && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div className="pulse-card rounded-2xl p-4 space-y-3.5">
@@ -3817,7 +4067,6 @@ function PulseAudioCore() {
               </div>
             )}
 
-            {/* SUB-TAB 3: AMBIENCE & LOOP */}
             {studioTab === 'ambience' && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div className="pulse-card rounded-2xl p-4 space-y-3">
@@ -3913,7 +4162,6 @@ function PulseAudioCore() {
                     </button>
                   </div>
 
-                  {/* 1-Tap Auto Drop / Chorus Pins */}
                   <div className="space-y-2">
                     <div className="text-[10px] font-mono uppercase tracking-[0.14em] text-white/45">
                       Detected Auto Pins (1-Tap Loop)
@@ -4035,7 +4283,6 @@ function PulseAudioCore() {
 
       {/* ---------------- PERSISTENT ALIGNED PLAY BAR + MOBILE DOCK ---------------- */}
       <div className="fixed bottom-0 inset-x-0 z-30 bg-black/92 backdrop-blur-2xl border-t border-white/10 pb-[env(safe-area-inset-bottom)]">
-        {/* Top Glowing Progress Hairline */}
         <div className="w-full h-[2px] bg-white/10">
           <div
             className="h-full transition-all duration-150"
@@ -4047,7 +4294,6 @@ function PulseAudioCore() {
           />
         </div>
 
-        {/* Play Bar Content */}
         <div className="max-w-6xl mx-auto px-3 sm:px-6 py-2.5">
           {/* Mobile 2-Row Balanced Layout */}
           <div className="md:hidden space-y-2">
@@ -4122,7 +4368,9 @@ function PulseAudioCore() {
                 loopB={loopB}
                 onSeek={handleSeek}
               />
-              <span className="text-[10px] font-mono text-white/50 w-8 text-right shrink-0">{formatTime(duration)}</span>
+              <span className="text-[10px] font-mono text-white/50 w-8 text-right shrink-0">
+                {formatTime(duration)}
+              </span>
             </div>
           </div>
 
@@ -4309,13 +4557,13 @@ function PulseAudioCore() {
 
             {/* Two-Pane Body */}
             <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
-              <div className="flex md:flex-col gap-1 p-2.5 border-b md:border-b-0 md:border-r border-white/10 overflow-x-auto md:w-52 shrink-0">
+              <div className="flex md:flex-col gap-1 p-2.5 border-b md:border-b-0 md:border-r border-white/10 overflow-x-auto md:w-56 shrink-0">
                 {[
                   { id: 'audio', label: 'Audio & Mastering', icon: Headphones },
-                  { id: 'display', label: 'Display & Motion', icon: Sparkles },
+                  { id: 'display', label: 'Appearance & Color', icon: Sparkles },
                   { id: 'hardware', label: 'Hardware & Input', icon: Cpu },
                   { id: 'power', label: 'Power & Sleep', icon: Battery },
-                  { id: 'storage', label: 'Storage & Security', icon: Shield },
+                  { id: 'storage', label: 'Security & Vault', icon: Shield },
                   { id: 'telemetry', label: 'Telemetry & Backup', icon: Activity },
                 ].map((s) => {
                   const Icon = s.icon;
@@ -4340,7 +4588,9 @@ function PulseAudioCore() {
                 {/* 1. AUDIO & MASTERING */}
                 {(settingsSection === 'audio' || settingsSearch.trim()) && (
                   <div className="space-y-3">
-                    <div className="text-[10px] font-mono uppercase tracking-[0.18em] text-white/45">Output Device Profiles</div>
+                    <div className="text-[10px] font-mono uppercase tracking-[0.18em] text-white/45">
+                      Output Device Profiles
+                    </div>
                     <div className="grid grid-cols-2 gap-2">
                       {Object.values(DEVICE_PROFILES).map((prof) => (
                         <button
@@ -4404,7 +4654,13 @@ function PulseAudioCore() {
                         max={1}
                         step={0.05}
                         accent={activeAccent}
-                        displayValue={prefs.balance === 0 ? 'Center' : prefs.balance < 0 ? `L ${Math.round(-prefs.balance * 100)}%` : `R ${Math.round(prefs.balance * 100)}%`}
+                        displayValue={
+                          prefs.balance === 0
+                            ? 'Center'
+                            : prefs.balance < 0
+                            ? `L ${Math.round(-prefs.balance * 100)}%`
+                            : `R ${Math.round(prefs.balance * 100)}%`
+                        }
                         onChange={(v) => setPrefs((p) => ({ ...p, balance: v }))}
                       />
                       <TactileSlider
@@ -4412,13 +4668,13 @@ function PulseAudioCore() {
                         value={prefs.btLyricsOffsetMs}
                         min={-300}
                         max={300}
-                        step={20}
+                        step={10}
                         accent={activeAccent}
-                        displayValue={`${prefs.btLyricsOffsetMs} ms`}
+                        displayValue={`${prefs.btLyricsOffsetMs > 0 ? '+' : ''}${prefs.btLyricsOffsetMs} ms`}
                         onChange={(v) => setPrefs((p) => ({ ...p, btLyricsOffsetMs: v }))}
                       />
                       <div className="flex items-center justify-between pt-1">
-                        <span className="text-xs text-white">Auto-Level Loudness Normalization</span>
+                        <span className="text-xs text-white/80">Auto-Level Loudness Normalization</span>
                         <HardwareToggle
                           checked={prefs.autoLevel}
                           onChange={(v) => setPrefs((p) => ({ ...p, autoLevel: v }))}
@@ -4429,10 +4685,17 @@ function PulseAudioCore() {
                   </div>
                 )}
 
-                {/* 2. DISPLAY & MOTION */}
+                {/* 2. APPEARANCE & COLOR CUSTOMIZATION */}
                 {(settingsSection === 'display' || settingsSearch.trim()) && (
                   <div className="space-y-3">
-                    <div className="text-[10px] font-mono uppercase tracking-[0.18em] text-white/45">Signature Purple Shades</div>
+                    <div className="flex items-center justify-between">
+                      <div className="text-[10px] font-mono uppercase tracking-[0.18em] text-white/45">
+                        Signature Purple Shades
+                      </div>
+                      <span className="text-[10px] font-mono" style={{ color: theme.soft }}>
+                        Active · {theme.label}
+                      </span>
+                    </div>
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                       {PURPLE_SHADE_ORDER.map((id) => {
                         const sh = PURPLE_SHADES[id];
@@ -4441,12 +4704,22 @@ function PulseAudioCore() {
                           <button
                             key={id}
                             type="button"
-                            onClick={() => setPrefs((p) => ({ ...p, purpleShade: id }))}
+                            onClick={() => {
+                              triggerHaptic(8);
+                              setPrefs((p) => ({ ...p, purpleShade: id }));
+                              showToast(`Signature Shade · ${sh.name}`);
+                            }}
                             className={`p-2.5 rounded-xl flex items-center gap-2 text-xs font-mono cursor-pointer ${
                               active ? 'pulse-btn-active' : 'pulse-card text-white/70'
                             }`}
                           >
-                            <span className="w-3.5 h-3.5 rounded-full shrink-0" style={{ backgroundColor: sh.accent }} />
+                            <span
+                              className="w-3.5 h-3.5 rounded-full shrink-0"
+                              style={{
+                                backgroundColor: sh.accent,
+                                boxShadow: active ? `0 0 10px ${sh.accent}` : 'none',
+                              }}
+                            />
                             <span className="truncate">{sh.name}</span>
                           </button>
                         );
@@ -4454,8 +4727,13 @@ function PulseAudioCore() {
                     </div>
 
                     <div className="pulse-card rounded-2xl p-3.5 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs text-white">Lyric-Reactive Theme Engine</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs text-white">Lyric-Reactive Theme Engine</div>
+                          <div className="text-[10px] font-mono text-white/45">
+                            Morphs accent per lyric line (swipe badge on Deck anytime)
+                          </div>
+                        </div>
                         <HardwareToggle
                           checked={prefs.lyricReactive}
                           onChange={(v) => setPrefs((p) => ({ ...p, lyricReactive: v }))}
@@ -4480,44 +4758,42 @@ function PulseAudioCore() {
                         displayValue={`${Math.round(prefs.auraIntensity * 100)}%`}
                         onChange={(v) => setPrefs((p) => ({ ...p, auraIntensity: v }))}
                       />
-                      <div className="grid grid-cols-2 gap-2">
-                        <div className="pulse-card rounded-xl p-2.5 flex items-center justify-between">
-                          <span className="text-[11px] text-white/80">Platter RPM</span>
-                          <div className="flex gap-1">
-                            {[33.3, 45].map((rpmVal) => (
-                              <button
-                                key={rpmVal}
-                                type="button"
-                                onClick={() => setPrefs((p) => ({ ...p, rpm: rpmVal }))}
-                                className={`px-2 py-1 rounded-lg text-[10px] font-mono cursor-pointer ${
-                                  prefs.rpm === rpmVal ? 'pulse-btn-active' : 'bg-white/[0.05] text-white/55'
-                                }`}
-                              >
-                                {rpmVal}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                        <div className="pulse-card rounded-xl p-2.5 flex items-center justify-between">
-                          <span className="text-[11px] text-white/80">Spectrum FPS</span>
-                          <div className="flex gap-1">
-                            {[60, 30].map((fpsVal) => (
-                              <button
-                                key={fpsVal}
-                                type="button"
-                                onClick={() => setPrefs((p) => ({ ...p, spectrumFps: fpsVal }))}
-                                className={`px-2 py-1 rounded-lg text-[10px] font-mono cursor-pointer ${
-                                  prefs.spectrumFps === fpsVal ? 'pulse-btn-active' : 'bg-white/[0.05] text-white/55'
-                                }`}
-                              >
-                                {fpsVal}
-                              </button>
-                            ))}
-                          </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs text-white/80">Vinyl Platter Speed</span>
+                        <div className="flex gap-1.5">
+                          {[33.3, 45].map((rpm) => (
+                            <button
+                              key={rpm}
+                              type="button"
+                              onClick={() => setPrefs((p) => ({ ...p, rpm }))}
+                              className={`px-3 py-1 rounded-lg text-[11px] font-mono cursor-pointer ${
+                                prefs.rpm === rpm ? 'pulse-btn-active' : 'bg-white/[0.05] text-white/60'
+                              }`}
+                            >
+                              {rpm} RPM
+                            </button>
+                          ))}
                         </div>
                       </div>
                       <div className="flex items-center justify-between">
-                        <span className="text-xs text-white">3-Act Opening Sequence</span>
+                        <span className="text-xs text-white/80">Spectrum RTA Cap</span>
+                        <div className="flex gap-1.5">
+                          {[60, 30].map((fps) => (
+                            <button
+                              key={fps}
+                              type="button"
+                              onClick={() => setPrefs((p) => ({ ...p, spectrumFps: fps }))}
+                              className={`px-3 py-1 rounded-lg text-[11px] font-mono cursor-pointer ${
+                                prefs.spectrumFps === fps ? 'pulse-btn-active' : 'bg-white/[0.05] text-white/60'
+                              }`}
+                            >
+                              {fps} FPS
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between pt-1 border-t border-white/10">
+                        <span className="text-xs text-white/80">3-Act Cinematic Boot Opening</span>
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
@@ -4618,8 +4894,8 @@ function PulseAudioCore() {
                       <div className="flex items-center justify-between text-xs font-mono">
                         <span className="text-white/60">Battery Telemetry</span>
                         <span>
-                          {Math.round(batteryInfo.level * 100)}% {batteryInfo.charging ? '· Charging' : '· On Battery'} · Tier:{' '}
-                          <span style={{ color: activeAccent }}>{effectivePowerTier.toUpperCase()}</span>
+                          {Math.round(batteryInfo.level * 100)}% {batteryInfo.charging ? '· Charging' : '· On Battery'} ·
+                          Tier: <span style={{ color: activeAccent }}>{effectivePowerTier.toUpperCase()}</span>
                         </span>
                       </div>
                       <div className="grid grid-cols-4 gap-1.5">
@@ -4707,9 +4983,131 @@ function PulseAudioCore() {
                   </div>
                 )}
 
-                {/* 5. STORAGE & SECURITY */}
+                {/* 5. SECURITY & VAULT */}
                 {(settingsSection === 'storage' || settingsSearch.trim()) && (
                   <div className="space-y-3">
+                    <div className="pulse-card rounded-2xl p-3.5 space-y-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-xs font-semibold flex items-center gap-2">
+                          {hasVaultSecurity ? (
+                            <Lock className="w-3.5 h-3.5" style={{ color: activeAccent }} />
+                          ) : (
+                            <Unlock className="w-3.5 h-3.5 text-white/50" />
+                          )}
+                          Hardware Biometric & SHA-256 Vault Lock
+                        </div>
+                        {hasVaultSecurity && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowSettings(false);
+                              setLocked(true);
+                            }}
+                            className="px-2.5 py-1 rounded-lg pulse-btn-active text-[10px] font-mono uppercase cursor-pointer"
+                          >
+                            Lock Now
+                          </button>
+                        )}
+                      </div>
+
+                      {/* WebAuthn Fingerprint Row */}
+                      <div className="rounded-xl bg-white/[0.03] border border-white/10 p-3 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <FingerprintMark accent={prefs.biometricCredId ? activeAccent : '#71717a'} size={22} />
+                          <div className="min-w-0">
+                            <div className="text-xs text-white">Device Fingerprint / Passkey</div>
+                            <div className="text-[10px] font-mono text-white/45 truncate">
+                              {prefs.biometricCredId
+                                ? 'Enrolled · Verified via Hardware Sensor'
+                                : bioSupported
+                                ? 'Sensor Ready · Tap Enroll'
+                                : 'Requires HTTPS on Android / Desktop'}
+                            </div>
+                          </div>
+                        </div>
+                        {prefs.biometricCredId ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPrefs((p) => ({ ...p, biometricCredId: '' }));
+                              showToast('Fingerprint lock removed');
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-red-500/20 text-[10px] font-mono text-red-200 shrink-0 cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={bioBusy}
+                            onClick={handleEnrollBiometric}
+                            className="px-3 py-1.5 rounded-lg pulse-btn-active text-[10px] font-mono uppercase shrink-0 cursor-pointer disabled:opacity-50"
+                          >
+                            {bioBusy ? '...' : 'Enroll'}
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Salted SHA-256 PIN Setup */}
+                      <div className="space-y-2">
+                        <div className="text-[10px] font-mono text-white/50">
+                          {prefs.pinHash
+                            ? 'SHA-256 Salted PIN Active (5-try 30s lockout)'
+                            : 'Set 4-Digit Cryptographic Backup PIN'}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <input
+                            type="password"
+                            inputMode="numeric"
+                            maxLength={4}
+                            value={pinDraft}
+                            onChange={(e) => setPinDraft(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                            placeholder="4-digit PIN"
+                            className="w-32 px-3 py-1.5 rounded-xl bg-white/[0.05] border border-white/10 text-xs font-mono text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleSaveSecurePin}
+                            className="px-3 py-1.5 rounded-xl pulse-btn-active text-[11px] font-mono cursor-pointer"
+                          >
+                            {prefs.pinHash ? 'Update PIN' : 'Save PIN'}
+                          </button>
+                          {prefs.pinHash && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPrefs((p) => ({ ...p, pinHash: '', pinSalt: '', pinCode: '' }));
+                                showToast('Vault PIN cleared');
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-red-500/20 text-[11px] font-mono text-red-200 cursor-pointer"
+                            >
+                              Clear PIN
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Auto-Lock Timer */}
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/10">
+                        <span className="text-[11px] text-white/75">Auto-Lock After Background</span>
+                        <div className="flex gap-1">
+                          {[0, 1, 5, 15].map((mins) => (
+                            <button
+                              key={mins}
+                              type="button"
+                              onClick={() => setPrefs((p) => ({ ...p, autoLockMinutes: mins }))}
+                              className={`px-2.5 py-1 rounded-lg text-[10px] font-mono cursor-pointer ${
+                                prefs.autoLockMinutes === mins ? 'pulse-btn-active' : 'bg-white/[0.05] text-white/55'
+                              }`}
+                            >
+                              {mins === 0 ? 'Off' : `${mins}m`}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Split IndexedDB Offline Vault */}
                     <div className="pulse-card rounded-2xl p-3.5 space-y-2.5">
                       <div className="flex items-center justify-between text-xs font-mono">
                         <span>Split IndexedDB Offline Vault</span>
@@ -4750,62 +5148,6 @@ function PulseAudioCore() {
                         />
                       </div>
                     </div>
-
-                    <div className="pulse-card rounded-2xl p-3.5 space-y-2.5">
-                      <div className="text-xs font-semibold flex items-center gap-2">
-                        {prefs.pinCode ? <Lock className="w-3.5 h-3.5" style={{ color: activeAccent }} /> : <Unlock className="w-3.5 h-3.5 text-white/50" />}
-                        4-Digit Vault PIN Lock
-                      </div>
-                      <div className="flex gap-2">
-                        <input
-                          type="password"
-                          maxLength={4}
-                          value={pinDraft}
-                          onChange={(e) => setPinDraft(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                          placeholder="Enter 4 digits"
-                          className="w-36 px-3 py-1.5 rounded-xl bg-white/[0.05] border border-white/10 text-xs font-mono text-white"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (pinDraft.length !== 4) {
-                              showToast('Enter exactly 4 digits');
-                              return;
-                            }
-                            setPrefs((p) => ({ ...p, pinCode: pinDraft }));
-                            setPinDraft('');
-                            showToast('Vault PIN saved');
-                          }}
-                          className="px-3 py-1.5 rounded-xl pulse-btn-active text-[11px] font-mono cursor-pointer"
-                        >
-                          Save PIN
-                        </button>
-                        {prefs.pinCode && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setShowSettings(false);
-                                setLocked(true);
-                              }}
-                              className="px-3 py-1.5 rounded-xl bg-white/[0.06] text-[11px] font-mono cursor-pointer"
-                            >
-                              Lock Now
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setPrefs((p) => ({ ...p, pinCode: '' }));
-                                showToast('PIN removed');
-                              }}
-                              className="px-3 py-1.5 rounded-xl bg-red-500/20 text-[11px] font-mono text-red-200 cursor-pointer"
-                            >
-                              Clear
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
                   </div>
                 )}
 
@@ -4823,7 +5165,9 @@ function PulseAudioCore() {
                       </div>
                       <div>
                         <div className="text-[10px] text-white/45">ANALYZED</div>
-                        <div className="text-sm">{tracks.filter((t) => t.analyzed).length} / {tracks.length}</div>
+                        <div className="text-sm">
+                          {tracks.filter((t) => t.analyzed).length} / {tracks.length}
+                        </div>
                       </div>
                     </div>
 
@@ -4874,7 +5218,8 @@ function PulseAudioCore() {
                         }}
                         className="px-4 py-2 rounded-xl bg-red-500/20 border border-red-400/40 text-xs font-mono text-red-200 flex items-center gap-2 cursor-pointer"
                       >
-                        <RotateCcw className="w-3.5 h-3.5" /> {factoryConfirm ? 'Tap Again to Reset' : 'Factory Reset'}
+                        <RotateCcw className="w-3.5 h-3.5" />{' '}
+                        {factoryConfirm ? 'Tap Again to Reset' : 'Factory Reset'}
                       </button>
                     </div>
                   </div>
