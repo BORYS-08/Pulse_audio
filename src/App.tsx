@@ -207,8 +207,22 @@ const DEFAULT_PREFS = {
   pinCode: '',
   pinHash: '',
   pinSalt: '',
+  passphraseHash: '',
+  passphraseSalt: '',
+  recoveryKeyHash: '',
+  recoveryKeySalt: '',
+  rigFingerprint: '',
+  ownerCallsign: '',
+  scorchedEarth: false,
+  integritySeal: '',
   biometricCredId: '',
   autoLockMinutes: 5,
+  requireAuthGate: true,
+  ownerName: '',
+  ownerEmail: '',
+  googleClientId: '',
+  driveFolderName: 'PULSEAUDIO_LIBRARY',
+  driveStrictFolder: true,
   originChecklist: [false, false, false],
 };
 
@@ -357,13 +371,15 @@ const STORAGE_KEYS = {
   playlists: 'pulse_audio_playlists_v2',
   history: 'pulse_audio_history_v2',
   lockout: 'pulse_audio_lockout_v2',
+  secLog: 'pulse_audio_seclog_v2',
 };
 
 function safeReadJson(key, fallback) {
   try {
     const raw = window.localStorage.getItem(key);
     if (!raw) return fallback;
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    return parsed === null || parsed === undefined ? fallback : parsed;
   } catch {
     return fallback;
   }
@@ -414,11 +430,76 @@ async function hashPinSalted(pin, salt) {
   return `fb_${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
+async function derivePbkdf2Fortress(secret, salt, iterations = 150000) {
+  const cleanSecret = String(secret || '');
+  try {
+    if (window.crypto?.subtle) {
+      const enc = new TextEncoder();
+      const keyMat = await window.crypto.subtle.importKey(
+        'raw',
+        enc.encode(`PULSE_FORTRESS_V3:${cleanSecret}`),
+        { name: 'PBKDF2' },
+        false,
+        ['deriveBits']
+      );
+      const bits = await window.crypto.subtle.deriveBits(
+        {
+          name: 'PBKDF2',
+          salt: enc.encode(salt),
+          iterations,
+          hash: 'SHA-256',
+        },
+        keyMat,
+        256
+      );
+      return `pbkdf2_${Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+    }
+  } catch {
+    // Fallback to salted SHA-256 if subtle PBKDF2 is unavailable
+  }
+  return hashPinSalted(cleanSecret, salt);
+}
+
+async function verifyFortressSecret(candidate, salt, storedHash) {
+  if (!storedHash || !candidate) return false;
+  if (storedHash.startsWith('pbkdf2_')) {
+    const derived = await derivePbkdf2Fortress(candidate, salt || '');
+    return derived === storedHash;
+  }
+  const legacy = await hashPinSalted(candidate, salt || '');
+  return legacy === storedHash;
+}
+
+function generateSovereignRecoveryKey() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(12);
+  try {
+    window.crypto.getRandomValues(bytes);
+  } catch {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  const chars = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+  return `PULSE-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}`;
+}
+
+async function computeIntegritySeal(p) {
+  const payload = [
+    p.ownerEmail || '',
+    p.ownerCallsign || '',
+    p.pinHash || '',
+    p.passphraseHash || '',
+    p.recoveryKeyHash || '',
+    p.biometricCredId || '',
+    p.rigFingerprint || '',
+  ].join('|');
+  return hashPinSalted(payload, 'PULSE_SOVEREIGN_SEAL_V3');
+}
+
 function bufToBase64Url(buf) {
   const bytes = new Uint8Array(buf);
-  let str = '';
-  for (let i = 0; i < bytes.length; i++) str += String.fromCharCode(bytes[i]);
-  return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
 function base64UrlToUint8Array(str) {
@@ -489,6 +570,108 @@ async function verifyHardwareBiometric(credId) {
     },
   });
   return Boolean(assertion);
+}
+
+// ---------------- ZERO-TRUST GOOGLE IDENTITY SERVICES & DRIVE API ----------------
+function loadGoogleGsiScript() {
+  return new Promise((resolve, reject) => {
+    if (typeof window === 'undefined') {
+      reject(new Error('Browser runtime required'));
+      return;
+    }
+    if (window.google?.accounts?.oauth2) {
+      resolve(window.google.accounts.oauth2);
+      return;
+    }
+    const existing = document.querySelector('script[data-pulse-gsi="true"]');
+    if (existing) {
+      existing.addEventListener('load', () => {
+        if (window.google?.accounts?.oauth2) resolve(window.google.accounts.oauth2);
+        else reject(new Error('Google Sign-In failed to load'));
+      });
+      existing.addEventListener('error', () => reject(new Error('Google Sign-In blocked or offline')));
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.dataset.pulseGsi = 'true';
+    script.onload = () => {
+      if (window.google?.accounts?.oauth2) resolve(window.google.accounts.oauth2);
+      else reject(new Error('Google OAuth client unavailable'));
+    };
+    script.onerror = () => reject(new Error('Network offline or Google script blocked'));
+    document.head.appendChild(script);
+  });
+}
+
+async function revokeGoogleAccessToken(token) {
+  if (!token) return;
+  try {
+    if (window.google?.accounts?.oauth2?.revoke) {
+      window.google.accounts.oauth2.revoke(token, () => {});
+    }
+    await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, {
+      method: 'POST',
+      headers: { 'Content-type': 'application/x-www-form-urlencoded' },
+    });
+  } catch {
+    // Best-effort revocation even if offline
+  }
+}
+
+async function fetchGoogleProfile(token) {
+  const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error('Failed to verify Google identity');
+  return res.json();
+}
+
+async function fetchDriveAudioFiles(token, folderName = 'PULSEAUDIO_LIBRARY', strictFolder = true) {
+  const headers = { Authorization: `Bearer ${token}` };
+  const safeFolder = (folderName || 'PULSEAUDIO_LIBRARY').replace(/'/g, "\\'");
+
+  // 1. Locate dedicated private library folder
+  const folderQuery = `name='${safeFolder}' and mimeType='application/vnd.google-apps.folder' and trashed=false`;
+  const folderRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(folderQuery)}&fields=files(id,name)&pageSize=5`,
+    { headers }
+  );
+  if (!folderRes.ok) throw new Error(`Drive API error (${folderRes.status})`);
+  const folderData = await folderRes.json();
+  const folderId = folderData?.files?.[0]?.id || null;
+
+  if (!folderId && strictFolder) {
+    return { folderFound: false, files: [] };
+  }
+
+  // 2. Fetch audio files strictly inside that folder (or Drive audio if strict mode off)
+  const audioFilter =
+    "(mimeType contains 'audio/' or name contains '.mp3' or name contains '.flac' or name contains '.wav' or name contains '.m4a' or name contains '.ogg')";
+  const fileQuery = folderId
+    ? `'${folderId}' in parents and trashed=false and ${audioFilter}`
+    : `trashed=false and ${audioFilter}`;
+
+  const filesRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+      fileQuery
+    )}&fields=files(id,name,mimeType,size,modifiedTime)&orderBy=modifiedTime desc&pageSize=100`,
+    { headers }
+  );
+  if (!filesRes.ok) throw new Error(`Drive file scan failed (${filesRes.status})`);
+  const filesData = await filesRes.json();
+  return { folderFound: Boolean(folderId), files: filesData?.files || [] };
+}
+
+async function fetchDriveMediaBlob(token, driveId) {
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveId)}?alt=media`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (res.status === 401) throw new Error('Google Drive session expired — sign in again');
+  if (!res.ok) throw new Error(`Drive stream failed (${res.status})`);
+  return res.blob();
 }
 
 function clamp(v, min, max) {
@@ -1626,6 +1809,78 @@ function FingerprintMark({ accent = '#8b5cf6', size = 28 }) {
   );
 }
 
+function GoogleColorMark({ size = 18 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" className="shrink-0">
+      <path
+        fill="#4285F4"
+        d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47a5.54 5.54 0 0 1-2.4 3.63v3h3.88c2.27-2.09 3.54-5.17 3.54-8.87z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.94-2.91l-3.88-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.96H1.28v3.1A12 12 0 0 0 12 24z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.28 14.28A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.56.38-2.28v-3.1H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.38l4-3.1z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.62l4 3.1c.95-2.85 3.6-4.96 6.72-4.96z"
+      />
+    </svg>
+  );
+}
+
+function CloudMark({ className = 'w-4 h-4', style }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} style={style}>
+      <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+    </svg>
+  );
+}
+
+function KeyMark({ className = 'w-4 h-4', style }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} style={style}>
+      <circle cx="7.5" cy="15.5" r="4.5" />
+      <path d="m21 2-9.6 9.6" />
+      <path d="m15.5 7.5 3 3L22 7l-3-3" />
+    </svg>
+  );
+}
+
+function LogoutMark({ className = 'w-4 h-4', style }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} style={style}>
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+      <polyline points="16 17 21 12 16 7" />
+      <line x1="21" y1="12" x2="9" y2="12" />
+    </svg>
+  );
+}
+
+function RefreshMark({ className = 'w-4 h-4', style }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} style={style}>
+      <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+      <path d="M21 3v5h-5" />
+      <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+      <path d="M3 21v-5h5" />
+    </svg>
+  );
+}
+
+function AlertMark({ className = 'w-4 h-4', style }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} style={style}>
+      <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+      <line x1="12" y1="9" x2="12" y2="13" />
+      <line x1="12" y1="17" x2="12.01" y2="17" />
+    </svg>
+  );
+}
+
 function EditorialArtwork({ type = 'rings', accent = '#8b5cf6', title = 'PULSE', coverUrl = null, compact = false }) {
   if (coverUrl) {
     return <img src={coverUrl} alt={title} className="w-full h-full object-cover block" />;
@@ -2070,9 +2325,30 @@ function PulseAudioCore() {
     safeReadJson(STORAGE_KEYS.prefs, DEFAULT_PREFS).bootOpening === false ? 0 : 1
   );
   const [locked, setLocked] = useState(() => {
-    const saved = safeReadJson(STORAGE_KEYS.prefs, DEFAULT_PREFS);
-    return Boolean(saved.pinHash || saved.pinCode || saved.biometricCredId);
+    const saved = { ...DEFAULT_PREFS, ...safeReadJson(STORAGE_KEYS.prefs, {}) };
+    return Boolean(saved.requireAuthGate || saved.pinHash || saved.pinCode || saved.biometricCredId || saved.ownerEmail);
   });
+  const [authTab, setAuthTab] = useState('signin'); // signin | signup
+  const [stealthTapCount, setStealthTapCount] = useState(0);
+  const [ownerPortalUnlocked, setOwnerPortalUnlocked] = useState(false);
+  const [passphraseEntry, setPassphraseEntry] = useState('');
+  const [showPassphraseLogin, setShowPassphraseLogin] = useState(false);
+  const [ownerCallsignDraft, setOwnerCallsignDraft] = useState(
+    () => safeReadJson(STORAGE_KEYS.prefs, DEFAULT_PREFS).ownerCallsign || ''
+  );
+  const [passphraseDraft, setPassphraseDraft] = useState('');
+  const [generatedRecoveryKey, setGeneratedRecoveryKey] = useState('');
+  const [tamperDetected, setTamperDetected] = useState(false);
+  const [cloudSession, setCloudSession] = useState(null); // { email, name, picture, expiresAt } - NO token in state
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [driveAuthBusy, setDriveAuthBusy] = useState(false);
+  const [driveStatusMsg, setDriveStatusMsg] = useState('');
+  const [showClientIdSetup, setShowClientIdSetup] = useState(false);
+  const [clientIdDraft, setClientIdDraft] = useState(() => safeReadJson(STORAGE_KEYS.prefs, DEFAULT_PREFS).googleClientId || '');
+  const [ownerNameDraft, setOwnerNameDraft] = useState(() => safeReadJson(STORAGE_KEYS.prefs, DEFAULT_PREFS).ownerName || '');
+  const [ownerEmailDraft, setOwnerEmailDraft] = useState(() => safeReadJson(STORAGE_KEYS.prefs, DEFAULT_PREFS).ownerEmail || '');
+  const [securityEvents, setSecurityEvents] = useState(() => safeReadJson(STORAGE_KEYS.secLog, []));
+  const [cachingDriveId, setCachingDriveId] = useState(null);
   const [pinEntry, setPinEntry] = useState('');
   const [pinDraft, setPinDraft] = useState('');
   const [bioSupported, setBioSupported] = useState(false);
@@ -2098,6 +2374,7 @@ function PulseAudioCore() {
 
   // ---------------- REFS ----------------
   const engineRef = useRef(null);
+  const driveTokenRef = useRef(null); // STRICT RAM-ONLY OAuth Access Token { token, expiresAt }
   const demoBlobsRef = useRef({});
   const memoryBlobsRef = useRef({});
   const coverUrlsRef = useRef({});
@@ -2106,6 +2383,7 @@ function PulseAudioCore() {
   const deckSwipeXRef = useRef(null);
   const colorSwipeXRef = useRef(null);
   const hiddenAtRef = useRef(0);
+  const stealthTapTimerRef = useRef(null);
   const fileInputRef = useRef(null);
 
   if (!engineRef.current) {
@@ -2186,7 +2464,8 @@ function PulseAudioCore() {
   );
 
   const activeAccent = theme.accent;
-  const hasVaultSecurity = Boolean(prefs.pinHash || prefs.pinCode || prefs.biometricCredId);
+  const hasVaultSecurity = Boolean(prefs.pinHash || prefs.pinCode || prefs.passphraseHash || prefs.biometricCredId);
+  const isOwnerBound = Boolean(prefs.ownerEmail || hasVaultSecurity || prefs.rigFingerprint);
 
   const weeklyAnthem = useMemo(() => {
     const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
@@ -2244,10 +2523,11 @@ function PulseAudioCore() {
     () => safeWriteJson(STORAGE_KEYS.lockout, { count: failedPinCount, until: lockoutUntil }),
     [failedPinCount, lockoutUntil]
   );
+  useEffect(() => safeWriteJson(STORAGE_KEYS.secLog, securityEvents.slice(0, 25)), [securityEvents]);
 
-  // Automatic 3-Act Opening Sequence
+  // Automatic 3-Act Opening Sequence (waits until Auth Gate unlocks)
   useEffect(() => {
-    if (openingAct === 0) return;
+    if (locked || openingAct === 0) return;
     if (openingAct === 1) {
       const t = setTimeout(() => setOpeningAct(2), 1150);
       return () => clearTimeout(t);
@@ -2256,7 +2536,7 @@ function PulseAudioCore() {
       const t = setTimeout(() => setOpeningAct(0), 1750);
       return () => clearTimeout(t);
     }
-  }, [openingAct]);
+  }, [locked, openingAct]);
 
   // Hydrate Offline Vault & Request OS Storage Persistence
   useEffect(() => {
@@ -2323,27 +2603,39 @@ function PulseAudioCore() {
     });
     if (prefs.pinCode && !prefs.pinHash) {
       const salt = generateRandomHex(16);
-      hashPinSalted(prefs.pinCode, salt).then((digest) => {
+      derivePbkdf2Fortress(prefs.pinCode, salt).then((digest) => {
         if (!alive) return;
         setPrefs((p) => ({ ...p, pinSalt: salt, pinHash: digest, pinCode: '' }));
+      });
+    }
+    // Verify Tamper-Evident Integrity Seal on boot
+    if (prefs.integritySeal) {
+      computeIntegritySeal(prefs).then((expected) => {
+        if (!alive) return;
+        if (expected !== prefs.integritySeal) {
+          setTamperDetected(true);
+          setLocked(true);
+        } else {
+          setTamperDetected(false);
+        }
       });
     }
     return () => {
       alive = false;
     };
-  }, [prefs.pinCode, prefs.pinHash]);
+  }, [prefs.pinCode, prefs.pinHash, prefs.integritySeal]);
 
-  // Brute-Force Lockout Countdown Ticker
+  // Brute-Force Lockout Countdown
   useEffect(() => {
-    if (!lockoutUntil) {
+    if (!lockoutUntil || lockoutUntil <= Date.now()) {
       setLockoutSec(0);
       return;
     }
     const tick = () => {
       const rem = Math.ceil((lockoutUntil - Date.now()) / 1000);
       if (rem <= 0) {
-        setLockoutUntil(0);
         setLockoutSec(0);
+        setLockoutUntil(0);
         setFailedPinCount(0);
       } else {
         setLockoutSec(rem);
@@ -2420,203 +2712,737 @@ function PulseAudioCore() {
       return;
     }
     const salt = generateRandomHex(16);
-    const digest = await hashPinSalted(pinDraft, salt);
-    setPrefs((p) => ({ ...p, pinSalt: salt, pinHash: digest, pinCode: '' }));
+    const digest = await derivePbkdf2Fortress(pinDraft, salt);
+    setPrefs((p) => {
+      const next = { ...p, pinSalt: salt, pinHash: digest, pinCode: '' };
+      computeIntegritySeal(next).then((seal) => {
+        setPrefs((cur) => ({ ...cur, integritySeal: seal }));
+      });
+      return next;
+    });
     setPinDraft('');
     triggerHaptic(14);
-    showToast('SHA-256 Salted Vault PIN Saved');
+    showToast('PBKDF2-150K Salted Vault PIN Saved');
   }, [pinDraft, triggerHaptic, showToast]);
 
-  // ---------------- AUDIO BLOB & PLAYBACK CONTROLS ----------------
-  const getTrackBlob = useCallback(async (track) => {
-    if (!track) return null;
-    if (track.source === 'demo') {
-      if (!demoBlobsRef.current[track.id]) {
-        demoBlobsRef.current[track.id] = generateDemoWavBlob(track);
-      }
-      return demoBlobsRef.current[track.id];
-    }
-    if (memoryBlobsRef.current[track.id]) {
-      return memoryBlobsRef.current[track.id];
-    }
-    const fromDb = await vaultGetBlob(track.id);
-    if (fromDb) return fromDb;
-    return null;
+  const logSecurityEvent = useCallback((type, detail) => {
+    setSecurityEvents((prev) => [
+      { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, ts: Date.now(), type, detail },
+      ...prev.slice(0, 24),
+    ]);
   }, []);
+
+  const syncGoogleDriveLibrary = useCallback(
+    async (tokenOverride = null) => {
+      const tokenObj = tokenOverride || driveTokenRef.current;
+      if (!tokenObj?.token || Date.now() >= tokenObj.expiresAt) {
+        showToast('Sign in with Google to sync Drive');
+        return;
+      }
+      setCloudSyncing(true);
+      setDriveStatusMsg('');
+      try {
+        const { folderFound, files } = await fetchDriveAudioFiles(
+          tokenObj.token,
+          prefs.driveFolderName || 'PULSEAUDIO_LIBRARY',
+          prefs.driveStrictFolder
+        );
+        if (!folderFound && prefs.driveStrictFolder) {
+          setDriveStatusMsg(
+            `Folder "${prefs.driveFolderName || 'PULSEAUDIO_LIBRARY'}" not found in Drive yet. Create it and upload audio, or disable Strict Folder mode.`
+          );
+          showToast(`Create "${prefs.driveFolderName || 'PULSEAUDIO_LIBRARY'}" in Drive`);
+          return;
+        }
+        const savedMeta = await vaultGetAllMeta();
+        const cachedSet = new Set(savedMeta.map((m) => m.id));
+        const mapped = files.map((f) => {
+          const cleanName = (f.name || 'Drive Audio').replace(/\.[^.]+$/, '');
+          const parts = cleanName.split(' - ');
+          const artist = parts.length > 1 ? parts[0].trim() : 'Google Drive';
+          const title = parts.length > 1 ? parts.slice(1).join(' - ').trim() : cleanName;
+          const id = `gdrive-${f.id}`;
+          return {
+            id,
+            driveId: f.id,
+            title,
+            artist,
+            album: prefs.driveFolderName || 'PULSEAUDIO_LIBRARY',
+            bpm: 108,
+            musicalKey: 'A Minor',
+            mood: 'Late Night',
+            energy: 65,
+            duration: 0,
+            waveform: makeSeedWaveform(id),
+            autoPins: [],
+            lyrics: [],
+            artType: 'waves',
+            source: 'cloud',
+            fileSize: Number(f.size || 0),
+            mimeType: f.mimeType || 'audio/mpeg',
+            cachedOffline: cachedSet.has(id),
+            analyzed: false,
+          };
+        });
+
+        setTracks((prev) => {
+          const nonCloud = prev.filter((t) => t.source !== 'cloud');
+          const existingMap = new Map(prev.map((t) => [t.id, t]));
+          const mergedCloud = mapped.map((m) => {
+            const old = existingMap.get(m.id);
+            return old ? { ...m, ...old, driveId: m.driveId, cachedOffline: m.cachedOffline } : m;
+          });
+          return [...mergedCloud, ...nonCloud];
+        });
+        setQueueIds((prev) => {
+          const existing = new Set(prev);
+          const fresh = mapped.map((m) => m.id).filter((id) => !existing.has(id));
+          return [...fresh, ...prev];
+        });
+        setDriveStatusMsg(
+          mapped.length
+            ? `Synced ${mapped.length} encrypted-transit audio file${mapped.length > 1 ? 's' : ''} from Drive`
+            : `Connected · "${prefs.driveFolderName || 'PULSEAUDIO_LIBRARY'}" is currently empty`
+        );
+        logSecurityEvent('DRIVE_SYNC', `Synced ${mapped.length} files (read-only scope)`);
+        showToast(`Drive Synced · ${mapped.length} track${mapped.length !== 1 ? 's' : ''}`);
+      } catch (err) {
+        logSecurityEvent('DRIVE_ERR', err?.message || 'Drive sync error');
+        showToast(err?.message || 'Drive sync failed');
+      } finally {
+        setCloudSyncing(false);
+      }
+    },
+    [prefs.driveFolderName, prefs.driveStrictFolder, logSecurityEvent, showToast]
+  );
+
+  const handleGoogleDriveSignIn = useCallback(
+    async (overrideClientId = null) => {
+      const cid = (overrideClientId ?? prefs.googleClientId ?? '').trim();
+      if (!cid || !cid.includes('.apps.googleusercontent.com')) {
+        setShowClientIdSetup(true);
+        showToast('Enter your origin-locked Google OAuth Client ID first');
+        return;
+      }
+      if (driveAuthBusy) return;
+      setDriveAuthBusy(true);
+      try {
+        const oauth2 = await loadGoogleGsiScript();
+        const client = oauth2.initTokenClient({
+          client_id: cid,
+          scope: 'openid email profile https://www.googleapis.com/auth/drive.readonly',
+          prompt: 'select_account',
+          callback: async (tokenResp) => {
+            try {
+              if (!tokenResp || tokenResp.error || !tokenResp.access_token) {
+                throw new Error(tokenResp?.error_description || tokenResp?.error || 'Google sign-in cancelled');
+              }
+              const token = tokenResp.access_token;
+              const expiresIn = Number(tokenResp.expires_in || 3500);
+              const expiresAt = Date.now() + Math.max(300, expiresIn - 60) * 1000;
+
+              const profile = await fetchGoogleProfile(token);
+              const signedEmail = (profile?.email || '').toLowerCase().trim();
+              const boundEmail = (prefs.ownerEmail || '').toLowerCase().trim();
+
+              // ZERO-TRUST SINGLE-OWNER LOCKDOWN
+              if (boundEmail && signedEmail !== boundEmail) {
+                await revokeGoogleAccessToken(token);
+                driveTokenRef.current = null;
+                setCloudSession(null);
+                logSecurityEvent('BLOCKED_LOGIN', `Rejected unauthorized Google account: ${signedEmail || 'unknown'}`);
+                showToast('Unauthorized account · Token immediately revoked');
+                setDriveAuthBusy(false);
+                return;
+              }
+
+              // Store token strictly in RAM (never localStorage/IndexedDB)
+              const ramToken = { token, expiresAt };
+              driveTokenRef.current = ramToken;
+              setCloudSession({
+                email: signedEmail,
+                name: profile?.name || prefs.ownerName || 'PULSE Owner',
+                picture: profile?.picture || '',
+                expiresAt,
+              });
+
+              // First-time owner auto-binding if not yet bound
+              if (!boundEmail && signedEmail) {
+                setPrefs((p) => ({
+                  ...p,
+                  ownerEmail: signedEmail,
+                  ownerName: p.ownerName || profile?.name || '',
+                  googleClientId: cid,
+                }));
+              } else if (cid !== prefs.googleClientId) {
+                setPrefs((p) => ({ ...p, googleClientId: cid }));
+              }
+
+              triggerHaptic([10, 20, 10]);
+              setLocked(false);
+              setPinEntry('');
+              setFailedPinCount(0);
+              setLockoutUntil(0);
+              setShowClientIdSetup(false);
+              logSecurityEvent('GOOGLE_LOGIN', `Verified ${signedEmail} (RAM-only read-only token)`);
+              showToast(`Verified · ${signedEmail}`);
+              syncGoogleDriveLibrary(ramToken);
+            } catch (err) {
+              logSecurityEvent('AUTH_FAIL', err?.message || 'Google auth verification failed');
+              showToast(err?.message || 'Google verification failed');
+            } finally {
+              setDriveAuthBusy(false);
+            }
+          },
+          error_callback: () => {
+            setDriveAuthBusy(false);
+            showToast('Google popup closed or blocked by browser');
+          },
+        });
+        client.requestAccessToken();
+      } catch (err) {
+        setDriveAuthBusy(false);
+        showToast(err?.message || 'Could not start Google Sign-In');
+      }
+    },
+    [prefs.googleClientId, prefs.ownerEmail, prefs.ownerName, driveAuthBusy, triggerHaptic, logSecurityEvent, showToast, syncGoogleDriveLibrary]
+  );
+
+  const handleCacheDriveTrackOffline = useCallback(
+    async (track) => {
+      if (!track?.driveId || cachingDriveId) return;
+      const tok = driveTokenRef.current;
+      if (!tok?.token || Date.now() >= tok.expiresAt) {
+        showToast('Re-authenticate with Google to cache offline');
+        return;
+      }
+      setCachingDriveId(track.id);
+      try {
+        const blob = await fetchDriveMediaBlob(tok.token, track.driveId);
+        const pcm = await analyzeAudioBlob(blob);
+        const updatedMeta = {
+          ...track,
+          ...(pcm || {}),
+          fileSize: blob.size,
+          cachedOffline: true,
+        };
+        const { coverUrl, ...storable } = updatedMeta;
+        await vaultPutTrack(storable, blob);
+        memoryBlobsRef.current[track.id] = blob;
+        setVaultBytes((b) => b + blob.size);
+        setTracks((prev) => prev.map((t) => (t.id === track.id ? updatedMeta : t)));
+        logSecurityEvent('OFFLINE_CACHE', `Cached Drive track locally: ${track.title}`);
+        showToast(`Saved "${track.title}" to Offline Vault`);
+      } catch (err) {
+        showToast(err?.message || 'Offline cache failed');
+      } finally {
+        setCachingDriveId(null);
+      }
+    },
+    [cachingDriveId, logSecurityEvent, showToast]
+  );
+
+  const handlePanicRevokeAndLock = useCallback(async () => {
+    const activeToken = driveTokenRef.current?.token;
+    driveTokenRef.current = null;
+    setCloudSession(null);
+    const activeEl = engineRef.current?.getActiveEl();
+    if (activeEl) activeEl.pause();
+    setIsPlaying(false);
+    // Strip non-cached cloud entries from memory
+    setTracks((prev) => prev.filter((t) => t.source !== 'cloud' || t.cachedOffline));
+    if (activeToken) {
+      await revokeGoogleAccessToken(activeToken);
+    }
+    logSecurityEvent('PANIC_LOCK', 'Revoked RAM OAuth token & locked private vault');
+    setShowSettings(false);
+    setLocked(true);
+    setPinEntry('');
+    triggerHaptic([15, 30, 15]);
+    showToast('Token Revoked · Rig Locked');
+  }, [logSecurityEvent, triggerHaptic, showToast]);
+
+  const handleCompleteOwnerSetup = useCallback(async () => {
+    const emailClean = ownerEmailDraft.trim().toLowerCase();
+    const nameClean = ownerNameDraft.trim();
+    const callsignClean = ownerCallsignDraft.trim().toUpperCase();
+    const cidClean = clientIdDraft.trim();
+    const passClean = passphraseDraft.trim();
+
+    if (!passClean || passClean.length < 6) {
+      showToast('Create a unique Secret Master Passphrase (min 6 chars)');
+      return;
+    }
+    if (!emailClean && pinDraft.length !== 4 && !prefs.biometricCredId) {
+      showToast('Enter Owner Email or a 4-Digit PIN alongside Passphrase');
+      return;
+    }
+    let nextPinSalt = prefs.pinSalt;
+    let nextPinHash = prefs.pinHash;
+    if (pinDraft.length > 0) {
+      if (pinDraft.length !== 4) {
+        showToast('Hardware PIN must be exactly 4 digits');
+        return;
+      }
+      nextPinSalt = generateRandomHex(16);
+      nextPinHash = await derivePbkdf2Fortress(pinDraft, nextPinSalt);
+    }
+
+    const passSalt = generateRandomHex(16);
+    const passHash = await derivePbkdf2Fortress(passClean, passSalt);
+
+    const recKey = generateSovereignRecoveryKey();
+    const recSalt = generateRandomHex(16);
+    const recHash = await derivePbkdf2Fortress(recKey, recSalt);
+
+    const fpRaw = generateRandomHex(4).toUpperCase();
+    const rigFp = prefs.rigFingerprint || `${fpRaw.slice(0, 4)}-${fpRaw.slice(4, 8)}`;
+
+    const nextPrefs = {
+      ...prefs,
+      ownerName: nameClean || prefs.ownerName,
+      ownerCallsign: callsignClean || (nameClean ? `${nameClean.toUpperCase()} · SOVEREIGN` : 'SOVEREIGN OWNER'),
+      ownerEmail: emailClean || prefs.ownerEmail,
+      googleClientId: cidClean || prefs.googleClientId,
+      pinSalt: nextPinSalt,
+      pinHash: nextPinHash,
+      pinCode: '',
+      passphraseSalt: passSalt,
+      passphraseHash: passHash,
+      recoveryKeySalt: recSalt,
+      recoveryKeyHash: recHash,
+      rigFingerprint: rigFp,
+      requireAuthGate: true,
+    };
+    const seal = await computeIntegritySeal(nextPrefs);
+    setPrefs({ ...nextPrefs, integritySeal: seal });
+    setPinDraft('');
+    setPassphraseDraft('');
+    setGeneratedRecoveryKey(recKey);
+    setTamperDetected(false);
+    logSecurityEvent('SOVEREIGN_BOUND', `Fortress sealed (${rigFp}) · PBKDF2-150K active`);
+    triggerHaptic([12, 24, 12, 24, 12]);
+    showToast('Sovereign Fortress Sealed · Save Your Master Key');
+  }, [
+    ownerEmailDraft,
+    ownerNameDraft,
+    ownerCallsignDraft,
+    clientIdDraft,
+    passphraseDraft,
+    pinDraft,
+    prefs,
+    logSecurityEvent,
+    triggerHaptic,
+    showToast,
+  ]);
+
+  // ---------------- PLAYBACK, LIBRARY & CONFIG HANDLERS ----------------
+  const resolveTrackBlob = useCallback(
+    async (track) => {
+      if (!track) return null;
+      if (track.source === 'demo') {
+        if (!demoBlobsRef.current[track.id]) {
+          demoBlobsRef.current[track.id] = generateDemoWavBlob(track);
+        }
+        return demoBlobsRef.current[track.id];
+      }
+      if (memoryBlobsRef.current[track.id]) {
+        return memoryBlobsRef.current[track.id];
+      }
+      const vaulted = await vaultGetBlob(track.id);
+      if (vaulted) {
+        memoryBlobsRef.current[track.id] = vaulted;
+        return vaulted;
+      }
+      if (track.source === 'cloud' && track.driveId) {
+        const tok = driveTokenRef.current;
+        if (!tok?.token || Date.now() >= tok.expiresAt) {
+          showToast('Sign in with Google to stream Drive tracks');
+          return null;
+        }
+        const blob = await fetchDriveMediaBlob(tok.token, track.driveId);
+        memoryBlobsRef.current[track.id] = blob;
+        return blob;
+      }
+      return null;
+    },
+    [showToast]
+  );
 
   const playTrackById = useCallback(
     async (id, autoPlay = true) => {
-      const target = tracks.find((t) => t.id === id);
-      if (!target) return;
-      setCurrentTrackId(id);
-      setCurrentTime(0);
-      setDuration(target.duration || 0);
-      setLoopEnabled(false);
-      setLoopA(null);
-      setLoopB(null);
-      listenLoggedRef.current[id] = false;
+      const track = tracks.find((t) => t.id === id);
+      if (!track) return;
+      try {
+        const targetDsp = pinnedFxMap[track.id] ? { ...DEFAULT_DSP, ...pinnedFxMap[track.id] } : dsp;
+        if (pinnedFxMap[track.id]) setDsp(targetDsp);
+        setCurrentTrackId(track.id);
+        setCurrentTime(0);
+        setDuration(track.duration || 0);
+        setLoopA(null);
+        setLoopB(null);
+        setLoopEnabled(false);
 
-      const pinned = pinnedFxMap[id];
-      const nextDsp = pinned ? { ...DEFAULT_DSP, ...pinned } : dsp;
-      if (pinned) {
-        setDsp(nextDsp);
+        const blob = await resolveTrackBlob(track);
+        if (!blob) {
+          showToast('Audio file unavailable offline');
+          return;
+        }
+        await engineRef.current.loadAndPlay(blob, {
+          crossfadeSec: prefs.crossfadeSec,
+          autoPlay,
+          dsp: targetDsp,
+        });
+        setIsPlaying(Boolean(autoPlay));
+      } catch (err) {
+        showToast(err?.message || 'Playback failed');
+        setIsPlaying(false);
       }
-
-      const blob = await getTrackBlob(target);
-      if (!blob) {
-        showToast('Audio file missing from local vault');
-        return;
-      }
-
-      engineRef.current.resetSleepWindDown();
-      await engineRef.current.loadAndPlay(blob, {
-        crossfadeSec: prefs.crossfadeSec,
-        autoPlay,
-        dsp: nextDsp,
-      });
-      engineRef.current.applyDsp(nextDsp, prefs, volume, muted, effectivePowerTier === 'saver');
-      setIsPlaying(autoPlay);
     },
-    [tracks, pinnedFxMap, dsp, getTrackBlob, prefs, volume, muted, effectivePowerTier, showToast]
+    [tracks, pinnedFxMap, dsp, prefs.crossfadeSec, resolveTrackBlob, showToast]
   );
 
   const handleTogglePlay = useCallback(async () => {
-    triggerHaptic(12);
-    const eng = engineRef.current;
-    const el = eng.getActiveEl();
+    triggerHaptic(10);
+    const el = engineRef.current.getActiveEl();
     if (!el || !el.src) {
-      await playTrackById(currentTrackId, true);
+      if (currentTrack) await playTrackById(currentTrack.id, true);
       return;
     }
-    eng.ensureInit();
-    if (el.paused) {
-      try {
+    try {
+      engineRef.current.ensureInit();
+      if (el.paused) {
         await el.play();
         setIsPlaying(true);
-      } catch {
-        showToast('Tap Play again to unlock audio');
+      } else {
+        el.pause();
+        setIsPlaying(false);
       }
-    } else {
-      el.pause();
-      setIsPlaying(false);
+    } catch {
+      showToast('Tap Play again to resume audio');
     }
-  }, [triggerHaptic, playTrackById, currentTrackId, showToast]);
-
-  const handleNext = useCallback(() => {
-    triggerHaptic([10, 24, 10]);
-    if (!queueIds.length) return;
-    if (shuffle && queueIds.length > 1) {
-      const others = queueIds.filter((id) => id !== currentTrackId);
-      const pick = others[Math.floor(Math.random() * others.length)];
-      playTrackById(pick, true);
-      return;
-    }
-    const idx = queueIds.indexOf(currentTrackId);
-    const nextIdx = (idx + 1) % queueIds.length;
-    playTrackById(queueIds[nextIdx], true);
-  }, [triggerHaptic, queueIds, shuffle, currentTrackId, playTrackById]);
-
-  const handlePrev = useCallback(() => {
-    triggerHaptic([10, 24, 10]);
-    const el = engineRef.current.getActiveEl();
-    if (el && el.currentTime > 3) {
-      el.currentTime = 0;
-      setCurrentTime(0);
-      return;
-    }
-    if (!queueIds.length) return;
-    const idx = queueIds.indexOf(currentTrackId);
-    const prevIdx = (idx - 1 + queueIds.length) % queueIds.length;
-    playTrackById(queueIds[prevIdx], true);
-  }, [triggerHaptic, queueIds, currentTrackId, playTrackById]);
+  }, [triggerHaptic, currentTrack, playTrackById, showToast]);
 
   const handleSeek = useCallback(
     (sec) => {
+      if (!Number.isFinite(sec)) return;
       const el = engineRef.current.getActiveEl();
+      const maxDur = el && Number.isFinite(el.duration) && el.duration > 0 ? el.duration : duration || 0;
+      const target = clamp(sec, 0, Math.max(0, maxDur));
       if (el && el.src) {
-        el.currentTime = clamp(sec, 0, el.duration || duration || 1);
+        el.currentTime = target;
       }
-      setCurrentTime(sec);
+      setCurrentTime(target);
     },
     [duration]
   );
 
-  // Playback Progress, A-B Loop, Sleep Wind-Down & Limiter GR Poller
+  const handleNext = useCallback(() => {
+    triggerHaptic([10, 24, 10]);
+    const list = queueIds.length ? queueIds : tracks.map((t) => t.id);
+    if (!list.length) return;
+    const idx = list.indexOf(currentTrackId);
+    let nextId = list[0];
+    if (shuffle && list.length > 1) {
+      let randIdx = idx;
+      while (randIdx === idx) randIdx = Math.floor(Math.random() * list.length);
+      nextId = list[randIdx];
+    } else {
+      nextId = list[(idx + 1) % list.length];
+    }
+    playTrackById(nextId, true);
+  }, [triggerHaptic, queueIds, tracks, currentTrackId, shuffle, playTrackById]);
+
+  const handlePrev = useCallback(() => {
+    triggerHaptic([10, 24, 10]);
+    if (currentTime > 3) {
+      handleSeek(0);
+      return;
+    }
+    const list = queueIds.length ? queueIds : tracks.map((t) => t.id);
+    if (!list.length) return;
+    const idx = list.indexOf(currentTrackId);
+    const prevIdx = idx <= 0 ? list.length - 1 : idx - 1;
+    playTrackById(list[prevIdx], true);
+  }, [triggerHaptic, currentTime, handleSeek, queueIds, tracks, currentTrackId, playTrackById]);
+
+  // Live Playback Clock, A-B Loop, Limiter GR, Listen Tracker & Sleep Wind-Down
   useEffect(() => {
     const iv = setInterval(() => {
-      const eng = engineRef.current;
-      const el = eng?.getActiveEl();
-      if (el && el.src) {
-        const ct = el.currentTime || 0;
-        const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : currentTrack?.duration || 0;
-        setCurrentTime(ct);
-        if (dur > 0) setDuration(dur);
-        setIsPlaying(!el.paused);
+      setNowClock(new Date());
+      const el = engineRef.current?.getActiveEl();
+      if (!el) return;
 
-        if (dur > 0 && ct / dur >= 0.4 && currentTrack && !listenLoggedRef.current[currentTrack.id]) {
-          listenLoggedRef.current[currentTrack.id] = true;
-          setListenHistory((prev) => [...prev, { trackId: currentTrack.id, ts: Date.now() }]);
-        }
+      const t = el.currentTime || 0;
+      const d = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : duration;
+      if (!el.paused) {
+        setCurrentTime(t);
+        if (d > 0 && d !== duration) setDuration(d);
+        setLimiterGr(engineRef.current.getGainReduction());
 
-        if (loopEnabled && loopA !== null && loopB !== null && loopB > loopA + 0.4 && ct >= loopB) {
+        // A-B Loop Enforcement
+        if (loopEnabled && loopA !== null && loopB !== null && loopB > loopA && t >= loopB) {
           el.currentTime = loopA;
+          setCurrentTime(loopA);
         }
 
-        if (dur > 1 && ct >= dur - 0.18 && !el.paused) {
-          if (sleepFinishTrack) {
-            el.pause();
+        // Rolling 7-Day Weekly Anthem Tracker (Logs past 40% playback)
+        if (currentTrackId && d > 4 && t / d >= 0.4 && !listenLoggedRef.current[currentTrackId]) {
+          listenLoggedRef.current[currentTrackId] = true;
+          setListenHistory((prev) => [...prev.slice(-199), { trackId: currentTrackId, ts: Date.now() }]);
+        }
+      }
+
+      // Handle Track End
+      if (el.ended && isPlaying) {
+        listenLoggedRef.current[currentTrackId] = false;
+        if (sleepFinishTrack) {
+          setSleepFinishTrack(false);
+          setIsPlaying(false);
+          showToast('Sleep Timer · Stopped at track end');
+        } else if (repeatMode === 'one') {
+          el.currentTime = 0;
+          el.play().catch(() => {});
+        } else if (repeatMode === 'off') {
+          const list = queueIds.length ? queueIds : tracks.map((x) => x.id);
+          if (list.indexOf(currentTrackId) >= list.length - 1) {
             setIsPlaying(false);
-            setSleepFinishTrack(false);
-            showToast('Sleep Timer · Track finished');
-          } else if (repeatMode === 'one') {
-            el.currentTime = 0;
-            el.play().catch(() => {});
-          } else if (repeatMode === 'all' || queueIds.indexOf(currentTrackId) < queueIds.length - 1) {
-            handleNext();
           } else {
-            el.pause();
-            setIsPlaying(false);
+            handleNext();
           }
+        } else {
+          handleNext();
         }
       }
 
-      if (eng) {
-        setLimiterGr(eng.getGainReduction());
-      }
-
+      // Sleep Timer & 45s Wind-Down
       if (sleepEndAt) {
-        const remaining = (sleepEndAt - Date.now()) / 1000;
-        if (remaining <= 0) {
-          const activeEl = eng?.getActiveEl();
-          if (activeEl) activeEl.pause();
+        const remMs = sleepEndAt - Date.now();
+        if (remMs <= 0) {
+          el.pause();
           setIsPlaying(false);
           setSleepEndAt(null);
-          eng?.resetSleepWindDown();
-          showToast('Sleep Timer complete · Paused');
-        } else if (prefs.sleepWindDown && remaining <= 45) {
-          eng?.applySleepWindDown(1 - remaining / 45);
+          engineRef.current.resetSleepWindDown();
+          showToast('Sleep Timer Complete · Paused');
+        } else if (prefs.sleepWindDown && remMs <= 45000) {
+          engineRef.current.applySleepWindDown(1 - remMs / 45000);
         }
       }
-
-      if (nightClock) setNowClock(new Date());
-    }, 180);
-
+    }, 200);
     return () => clearInterval(iv);
   }, [
-    currentTrack,
-    currentTrackId,
-    queueIds,
+    duration,
     loopEnabled,
     loopA,
     loopB,
-    repeatMode,
-    sleepEndAt,
+    currentTrackId,
+    isPlaying,
     sleepFinishTrack,
+    repeatMode,
+    queueIds,
+    tracks,
+    sleepEndAt,
     prefs.sleepWindDown,
-    nightClock,
     handleNext,
     showToast,
   ]);
+
+  const handleImportFiles = useCallback(
+    async (fileList) => {
+      const files = Array.from(fileList || []);
+      if (!files.length) return;
+      setIsAnalyzing(true);
+      let addedCount = 0;
+      let addedBytes = 0;
+      const newTracks = [];
+
+      for (const file of files) {
+        try {
+          const id = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+          const baseName = file.name.replace(/\.[^.]+$/, '');
+          const parts = baseName.split(' - ');
+          let title = parts.length > 1 ? parts.slice(1).join(' - ').trim() : baseName;
+          let artist = parts.length > 1 ? parts[0].trim() : 'Local Vault';
+          let album = 'Offline Vault';
+          let coverBlob = null;
+
+          if (prefs.autoId3) {
+            const tags = await parseID3v2(file);
+            if (tags.title) title = tags.title;
+            if (tags.artist) artist = tags.artist;
+            if (tags.album) album = tags.album;
+            if (tags.coverBlob) coverBlob = tags.coverBlob;
+          }
+
+          const pcm = await analyzeAudioBlob(file);
+          const lyrics = prefs.autoLrclib ? await fetchLrclibLyrics(title, artist) : [];
+          let coverUrl = null;
+          if (coverBlob) {
+            coverUrl = URL.createObjectURL(coverBlob);
+            coverUrlsRef.current[id] = coverUrl;
+          }
+
+          const meta = {
+            id,
+            title,
+            artist,
+            album,
+            bpm: pcm?.bpm || 108,
+            musicalKey: pcm?.musicalKey || 'A Minor',
+            mood: pcm?.mood || 'Late Night',
+            energy: pcm?.energy || 62,
+            duration: pcm?.duration || 0,
+            waveform: pcm?.waveform || makeSeedWaveform(id),
+            autoPins: pcm?.autoPins || [],
+            lyrics,
+            artType: 'rings',
+            source: 'local',
+            fileSize: file.size || 0,
+            coverBlob,
+            analyzed: Boolean(pcm?.analyzed),
+          };
+
+          await vaultPutTrack(meta, file);
+          memoryBlobsRef.current[id] = file;
+          newTracks.push({ ...meta, coverUrl });
+          addedCount++;
+          addedBytes += file.size || 0;
+        } catch {
+          // Skip unreadable file
+        }
+      }
+
+      if (newTracks.length) {
+        setTracks((prev) => [...newTracks, ...prev]);
+        setQueueIds((prev) => [...newTracks.map((t) => t.id), ...prev]);
+        setVaultBytes((b) => b + addedBytes);
+        showToast(`Imported ${addedCount} track${addedCount > 1 ? 's' : ''} to Offline Vault`);
+      }
+      setIsAnalyzing(false);
+    },
+    [prefs.autoId3, prefs.autoLrclib, showToast]
+  );
+
+  const handleScanUnanalyzed = useCallback(async () => {
+    if (isAnalyzing) return;
+    const targets = tracks.filter((t) => !t.analyzed && (t.source === 'local' || t.cachedOffline));
+    if (!targets.length) {
+      showToast('All local tracks are already analyzed');
+      return;
+    }
+    setIsAnalyzing(true);
+    let updated = 0;
+    for (const t of targets) {
+      const blob = await resolveTrackBlob(t);
+      if (!blob) continue;
+      const pcm = await analyzeAudioBlob(blob);
+      if (pcm) {
+        const nextTrack = { ...t, ...pcm };
+        const { coverUrl, ...storable } = nextTrack;
+        await vaultUpdateMeta(storable);
+        setTracks((prev) => prev.map((x) => (x.id === t.id ? nextTrack : x)));
+        updated++;
+      }
+    }
+    setIsAnalyzing(false);
+    showToast(`Scanned ${updated} track${updated !== 1 ? 's' : ''} (BPM, Key & Auto Pins)`);
+  }, [isAnalyzing, tracks, resolveTrackBlob, showToast]);
+
+  const handleDeleteLocalTrack = useCallback(
+    async (track) => {
+      if (deleteConfirmId !== track.id) {
+        setDeleteConfirmId(track.id);
+        setTimeout(() => setDeleteConfirmId((cur) => (cur === track.id ? null : cur)), 3000);
+        return;
+      }
+      setDeleteConfirmId(null);
+      await vaultDeleteTrack(track.id);
+      delete memoryBlobsRef.current[track.id];
+      if (coverUrlsRef.current[track.id]) {
+        URL.revokeObjectURL(coverUrlsRef.current[track.id]);
+        delete coverUrlsRef.current[track.id];
+      }
+      setVaultBytes((b) => Math.max(0, b - (track.fileSize || 0)));
+      setTracks((prev) => prev.filter((x) => x.id !== track.id));
+      setQueueIds((prev) => prev.filter((id) => id !== track.id));
+      showToast(`Removed "${track.title}" from Vault`);
+    },
+    [deleteConfirmId, showToast]
+  );
+
+  const applyMasterRigPreset = useCallback(
+    (preset) => {
+      triggerHaptic(12);
+      if (preset === 'flagship') {
+        setPrefs((p) => ({ ...p, pureOled: true, auraIntensity: 0.78, spectrumFps: 60, haptics: true, powerTier: 'full' }));
+        showToast('Master Rig · Flagship 144Hz');
+      } else if (preset === 'balanced') {
+        setPrefs((p) => ({ ...p, pureOled: true, auraIntensity: 0.45, spectrumFps: 30, haptics: true, powerTier: 'auto' }));
+        showToast('Master Rig · Balanced Eco');
+      } else {
+        setPrefs((p) => ({ ...p, pureOled: true, auraIntensity: 0, spectrumFps: 30, haptics: false, powerTier: 'saver' }));
+        showToast('Master Rig · Pure Minimal');
+      }
+    },
+    [triggerHaptic, showToast]
+  );
+
+  const buildSafeConfigPayload = useCallback(() => {
+    const {
+      pinCode,
+      pinHash,
+      pinSalt,
+      passphraseHash,
+      passphraseSalt,
+      recoveryKeyHash,
+      recoveryKeySalt,
+      integritySeal,
+      biometricCredId,
+      ...safePrefs
+    } = prefs;
+    return JSON.stringify({ version: 2, prefs: safePrefs, dsp, pinnedFxMap }, null, 2);
+  }, [prefs, dsp, pinnedFxMap]);
+
+  const handleExportConfig = useCallback(() => {
+    try {
+      const blob = new Blob([buildSafeConfigPayload()], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'pulse-audio-rig-config.json';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('Exported Rig JSON');
+    } catch {
+      showToast('Export failed');
+    }
+  }, [buildSafeConfigPayload, showToast]);
+
+  const handleCopyConfig = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(buildSafeConfigPayload());
+      showToast('Rig JSON copied to clipboard');
+    } catch {
+      showToast('Clipboard permission unavailable');
+    }
+  }, [buildSafeConfigPayload, showToast]);
+
+  const handleImportConfig = useCallback(
+    async (file) => {
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        if (parsed?.prefs) setPrefs((p) => ({ ...p, ...parsed.prefs }));
+        if (parsed?.dsp) setDsp((d) => ({ ...d, ...parsed.dsp }));
+        if (parsed?.pinnedFxMap) setPinnedFxMap(parsed.pinnedFxMap);
+        showToast('Imported Rig Configuration');
+      } catch {
+        showToast('Invalid JSON config file');
+      }
+    },
+    [showToast]
+  );
 
   // OS MediaSession Lock-Screen Integration
   useEffect(() => {
@@ -2758,289 +3584,523 @@ function PulseAudioCore() {
     });
   }, [currentTrack, dsp, triggerHaptic, showToast]);
 
-  const applyMasterRigPreset = (preset) => {
-    triggerHaptic(14);
-    if (preset === 'flagship') {
-      setPrefs((p) => ({
-        ...p,
-        pureOled: true,
-        auraIntensity: 0.8,
-        spectrumFps: 60,
-        haptics: true,
-        powerTier: 'full',
-        bootOpening: true,
-      }));
-      showToast('Master Rig · Flagship');
-    } else if (preset === 'balanced') {
-      setPrefs((p) => ({
-        ...p,
-        pureOled: true,
-        auraIntensity: 0.55,
-        spectrumFps: 60,
-        haptics: true,
-        powerTier: 'auto',
-        bootOpening: true,
-      }));
-      showToast('Master Rig · Balanced');
-    } else {
-      setPrefs((p) => ({
-        ...p,
-        pureOled: true,
-        auraIntensity: 0.25,
-        spectrumFps: 30,
-        haptics: false,
-        powerTier: 'eco',
-        bootOpening: false,
-      }));
-      showToast('Master Rig · Pure Minimal');
-    }
-  };
+  // ---------------- ZERO-TRUST PRIVATE ACCESS GATE (SIGN IN & STEALTH OWNER FORTRESS) ----------------
+  if (locked) {
+    const triggerFailedAttempt = async (reason = 'Invalid credentials') => {
+      const nextFails = failedPinCount + 1;
+      setFailedPinCount(nextFails);
+      triggerHaptic([30, 40, 30]);
 
-  // ---------------- LOCAL AUDIO IMPORT & REAL PCM ANALYSIS ----------------
-  const handleImportFiles = async (fileList) => {
-    const files = Array.from(fileList || []).filter(
-      (f) => f.type.startsWith('audio/') || /\.(mp3|wav|flac|m4a|ogg|aac)$/i.test(f.name)
-    );
-    if (!files.length) return;
-    showToast(`Importing ${files.length} audio file${files.length > 1 ? 's' : ''}...`);
-    setIsAnalyzing(true);
-
-    const newTracks = [];
-    for (const file of files) {
-      const id = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const baseName = file.name.replace(/\.[^.]+$/, '');
-      const id3 = prefs.autoId3 ? await parseID3v2(file) : {};
-      const title = id3.title || baseName;
-      const artist = id3.artist || 'Local Vault';
-      const album = id3.album || 'Offline UFS Vault';
-
-      let coverUrl = null;
-      if (id3.coverBlob) {
-        coverUrl = URL.createObjectURL(id3.coverBlob);
-        coverUrlsRef.current[id] = coverUrl;
+      if (nextFails >= 10 && prefs.scorchedEarth) {
+        driveTokenRef.current = null;
+        setCloudSession(null);
+        await vaultClearAll();
+        setVaultBytes(0);
+        setTracks((prev) => prev.filter((t) => t.source === 'demo'));
+        setLockoutUntil(Date.now() + 15 * 60 * 1000);
+        logSecurityEvent('SCORCHED_EARTH', '10 failed attempts · Local vault wiped & locked 15m');
+        showToast('10 failed attempts · Vault Wiped & Locked 15m');
+        return;
       }
 
-      const pcm = await analyzeAudioBlob(file);
-      const lyrics = prefs.autoLrclib ? await fetchLrclibLyrics(title, artist) : [];
-
-      const meta = {
-        id,
-        title,
-        artist,
-        album,
-        bpm: pcm?.bpm || 104,
-        musicalKey: pcm?.musicalKey || 'A Minor',
-        mood: pcm?.mood || 'Late Night',
-        energy: pcm?.energy || 60,
-        duration: pcm?.duration || 0,
-        waveform: pcm?.waveform || makeSeedWaveform(id),
-        autoPins: pcm?.autoPins || [],
-        lyrics,
-        artType: 'rings',
-        source: 'local',
-        fileSize: file.size,
-        analyzed: Boolean(pcm?.analyzed),
-        coverBlob: id3.coverBlob || null,
-      };
-
-      memoryBlobsRef.current[id] = file;
-      await vaultPutTrack(meta, file);
-      newTracks.push({ ...meta, coverUrl });
-    }
-
-    setVaultBytes((b) => b + files.reduce((acc, f) => acc + (f.size || 0), 0));
-    setTracks((prev) => [...newTracks, ...prev]);
-    setQueueIds((prev) => [...newTracks.map((t) => t.id), ...prev]);
-    setIsAnalyzing(false);
-    showToast(`Saved ${newTracks.length} track${newTracks.length > 1 ? 's' : ''} to Offline Vault`);
-    if (newTracks[0]) {
-      playTrackById(newTracks[0].id, true);
-    }
-  };
-
-  const handleScanUnanalyzed = async () => {
-    const targets = tracks.filter((t) => t.source === 'local' && !t.analyzed);
-    if (!targets.length) {
-      showToast('All local tracks are already PCM-analyzed');
-      return;
-    }
-    setIsAnalyzing(true);
-    let done = 0;
-    for (const t of targets) {
-      const blob = memoryBlobsRef.current[t.id] || (await vaultGetBlob(t.id));
-      const pcm = await analyzeAudioBlob(blob);
-      if (pcm) {
-        done++;
-        setTracks((prev) => prev.map((x) => (x.id === t.id ? { ...x, ...pcm } : x)));
-        const { coverUrl, ...storable } = { ...t, ...pcm };
-        await vaultUpdateMeta(storable);
-      }
-    }
-    setIsAnalyzing(false);
-    showToast(`Analyzed ${done} track${done !== 1 ? 's' : ''}`);
-  };
-
-  const handleDeleteLocalTrack = async (track) => {
-    if (deleteConfirmId !== track.id) {
-      setDeleteConfirmId(track.id);
-      setTimeout(() => setDeleteConfirmId((cur) => (cur === track.id ? null : cur)), 3200);
-      return;
-    }
-    setDeleteConfirmId(null);
-    await vaultDeleteTrack(track.id);
-    delete memoryBlobsRef.current[track.id];
-    setVaultBytes((b) => Math.max(0, b - (track.fileSize || 0)));
-    setTracks((prev) => prev.filter((x) => x.id !== track.id));
-    setQueueIds((prev) => prev.filter((id) => id !== track.id));
-    showToast(`Deleted ${track.title}`);
-  };
-
-  // ---------------- BACKUP JSON EXPORT / COPY / IMPORT ----------------
-  const handleExportConfig = () => {
-    const payload = JSON.stringify({ prefs, dsp, pinnedFxMap, playlists }, null, 2);
-    const blob = new Blob([payload], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'pulse-audio-rig-backup.json';
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast('Exported PULSE AUDIO Rig JSON');
-  };
-
-  const handleCopyConfig = async () => {
-    try {
-      const payload = JSON.stringify({ prefs, dsp, pinnedFxMap, playlists }, null, 2);
-      await navigator.clipboard.writeText(payload);
-      showToast('Copied Rig JSON to Clipboard');
-    } catch {
-      showToast('Clipboard blocked — use Export JSON');
-    }
-  };
-
-  const handleImportConfig = (file) => {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(String(reader.result || '{}'));
-        if (parsed.prefs) setPrefs((p) => ({ ...p, ...parsed.prefs }));
-        if (parsed.dsp) setDsp((d) => ({ ...d, ...parsed.dsp }));
-        if (parsed.pinnedFxMap) setPinnedFxMap(parsed.pinnedFxMap);
-        if (parsed.playlists) setPlaylists(parsed.playlists);
-        showToast('Imported PULSE AUDIO Rig JSON');
-      } catch {
-        showToast('Invalid JSON backup file');
+      if (nextFails >= 8) {
+        setLockoutUntil(Date.now() + 300 * 1000);
+        logSecurityEvent('FORTRESS_LOCKOUT', `${nextFails} failed attempts — 5 min cooldown`);
+        showToast('Fortress Lockout · Retry in 5 minutes');
+      } else if (nextFails >= 5) {
+        setLockoutUntil(Date.now() + 60 * 1000);
+        logSecurityEvent('FORTRESS_LOCKOUT', `${nextFails} failed attempts — 60s cooldown`);
+        showToast('5 failed attempts · Locked for 60s');
+      } else if (nextFails >= 3) {
+        setLockoutUntil(Date.now() + 15 * 1000);
+        logSecurityEvent('FORTRESS_LOCKOUT', `${nextFails} failed attempts — 15s cooldown`);
+        showToast('3 failed attempts · Cooldown 15s');
+      } else {
+        showToast(`${reason} (${3 - nextFails} tries before cooldown)`);
       }
     };
-    reader.readAsText(file);
-  };
 
-  // ---------------- HARDWARE BIOMETRIC & SHA-256 PIN BOOT GATE ----------------
-  if (locked && hasVaultSecurity) {
     const pressDigit = async (d) => {
       if (lockoutSec > 0 || !prefs.pinHash) return;
       triggerHaptic(10);
       const next = (pinEntry + d).slice(0, 4);
       setPinEntry(next);
       if (next.length === 4) {
-        const candidateHash = await hashPinSalted(next, prefs.pinSalt || '');
-        if (candidateHash === prefs.pinHash) {
+        const ok = await verifyFortressSecret(next, prefs.pinSalt || '', prefs.pinHash);
+        if (ok) {
           setLocked(false);
           setPinEntry('');
           setFailedPinCount(0);
           setLockoutUntil(0);
-          showToast('PULSE AUDIO Vault Unlocked');
+          setTamperDetected(false);
+          logSecurityEvent('PIN_UNLOCK', 'Unlocked via PBKDF2-150K PIN');
+          showToast('Sovereign Vault Unlocked');
         } else {
-          const nextFails = failedPinCount + 1;
-          setFailedPinCount(nextFails);
           setTimeout(() => setPinEntry(''), 260);
-          if (nextFails >= 5) {
-            setLockoutUntil(Date.now() + 30 * 1000);
-            showToast('5 failed attempts · Locked for 30s');
-          } else {
-            showToast(`Incorrect PIN (${5 - nextFails} left)`);
-          }
+          await triggerFailedAttempt('Incorrect PIN');
         }
       }
     };
 
+    const handlePassphraseUnlock = async (forOwnerPortal = false) => {
+      if (lockoutSec > 0) return;
+      const attempt = passphraseEntry.trim();
+      if (!attempt) return;
+      const okPass = await verifyFortressSecret(attempt, prefs.passphraseSalt || '', prefs.passphraseHash);
+      const okRec = await verifyFortressSecret(attempt.toUpperCase(), prefs.recoveryKeySalt || '', prefs.recoveryKeyHash);
+      if (okPass || okRec) {
+        triggerHaptic([12, 24, 12]);
+        setPassphraseEntry('');
+        setFailedPinCount(0);
+        setLockoutUntil(0);
+        setTamperDetected(false);
+        if (forOwnerPortal) {
+          setOwnerPortalUnlocked(true);
+          logSecurityEvent('OWNER_PORTAL', okRec ? 'Entered via Master Recovery Key' : 'Entered via Sovereign Passphrase');
+          showToast('Sovereign Owner Portal Verified');
+        } else {
+          setLocked(false);
+          logSecurityEvent('PASSPHRASE_UNLOCK', okRec ? 'Unlocked via Master Recovery Key' : 'Unlocked via Sovereign Passphrase');
+          showToast('Sovereign Fortress Unlocked');
+        }
+      } else {
+        setPassphraseEntry('');
+        await triggerFailedAttempt('Invalid Passphrase / Master Key');
+      }
+    };
+
+    const handleStealthEmblemTap = () => {
+      triggerHaptic(8);
+      if (stealthTapTimerRef.current) clearTimeout(stealthTapTimerRef.current);
+      const nextCount = stealthTapCount + 1;
+      if (nextCount >= 5) {
+        setStealthTapCount(0);
+        triggerHaptic([14, 28, 14]);
+        if (authTab === 'signup') {
+          setAuthTab('signin');
+          setOwnerPortalUnlocked(false);
+        } else {
+          setAuthTab('signup');
+          setOwnerPortalUnlocked(!isOwnerBound);
+          showToast(isOwnerBound ? 'Stealth Owner Portal · Verify Identity' : 'Stealth Sovereign Setup Unlocked');
+        }
+      } else {
+        setStealthTapCount(nextCount);
+        stealthTapTimerRef.current = setTimeout(() => setStealthTapCount(0), 2200);
+      }
+    };
+
+    const strictLockActive = Boolean(prefs.pinHash || prefs.passphraseHash || prefs.biometricCredId);
+    const rawOrigin =
+      typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+        ? window.location.origin
+        : 'https://borys-08.github.io';
+    const displayOrigin = rawOrigin.includes('usercontent.goog') ? 'https://borys-08.github.io' : rawOrigin;
+
     return (
       <div
-        className="min-h-[100dvh] bg-black text-white flex flex-col items-center justify-center p-6 select-none relative overflow-hidden"
+        className="min-h-[100dvh] w-full text-white flex flex-col items-center justify-center p-4 sm:p-6 select-none relative overflow-x-hidden overflow-y-auto"
         style={{
-          background: `radial-gradient(circle at 50% 24%, rgba(${theme.rgb}, 0.22) 0%, #000000 68%)`,
+          '--accent': activeAccent,
+          '--accent-soft': theme.soft,
+          '--accent-rgb': theme.rgb,
+          backgroundColor: '#000000',
+          backgroundImage: `radial-gradient(circle at 50% 14%, rgba(${theme.rgb}, 0.22) 0%, rgba(${theme.rgb}, 0.05) 36%, #000000 72%)`,
         }}
       >
-        <PulseLogoMark accent={activeAccent} size={52} />
-        <div className="mt-4 text-xs font-mono uppercase tracking-[0.26em] text-white/75">
-          PULSE AUDIO · PRIVATE VAULT
-        </div>
-        <div className="mt-1 text-[10px] font-mono text-white/40">
-          {prefs.biometricCredId ? 'Hardware Biometric + SHA-256 Guard' : 'Salted SHA-256 PIN Guard'}
-        </div>
-
-        {prefs.biometricCredId && (
-          <button
-            type="button"
-            disabled={bioBusy}
-            onClick={handleBiometricUnlock}
-            className="mt-6 px-5 py-3 rounded-2xl border flex items-center gap-3 text-xs font-mono uppercase tracking-[0.16em] active:scale-95 transition cursor-pointer disabled:opacity-50"
-            style={{
-              backgroundColor: `rgba(${theme.rgb}, 0.16)`,
-              borderColor: activeAccent,
-              color: theme.soft,
-              boxShadow: `0 0 24px rgba(${theme.rgb}, 0.28)`,
-            }}
-          >
-            <FingerprintMark accent={activeAccent} size={24} />
-            {bioBusy ? 'Scanning Sensor...' : 'Unlock with Fingerprint'}
-          </button>
-        )}
-
-        {prefs.pinHash && (
-          <>
-            <div className="flex gap-3 my-6">
-              {[0, 1, 2, 3].map((i) => (
-                <div
-                  key={i}
-                  className="w-3.5 h-3.5 rounded-full border transition-all"
-                  style={{
-                    borderColor: lockoutSec > 0 ? '#ef4444' : activeAccent,
-                    backgroundColor: pinEntry.length > i ? activeAccent : 'transparent',
-                    boxShadow: pinEntry.length > i ? `0 0 12px ${activeAccent}` : 'none',
-                  }}
+        <style>{`
+          .pulse-btn-active {
+            background: rgba(var(--accent-rgb), 0.18);
+            border: 1px solid var(--accent);
+            color: var(--accent-soft);
+            box-shadow: 0 0 18px rgba(var(--accent-rgb), 0.22);
+          }
+        `}</style>
+        <div
+          className="w-full max-w-sm sm:max-w-md rounded-3xl bg-zinc-950/95 backdrop-blur-2xl border p-5 sm:p-6 space-y-5 shadow-2xl overflow-hidden"
+          style={{ borderColor: tamperDetected ? 'rgba(239, 68, 68, 0.55)' : `rgba(${theme.rgb}, 0.34)` }}
+        >
+          {/* Emblem & Title (Stealth 5-Tap Trigger for Sovereign Owner Portal) */}
+          <div className="flex flex-col items-center text-center">
+            <button
+              type="button"
+              onClick={handleStealthEmblemTap}
+              className="relative rounded-full p-1 active:scale-95 transition cursor-pointer focus:outline-none"
+              aria-label="PULSE AUDIO Sovereign Emblem"
+            >
+              <PulseLogoMark accent={tamperDetected ? '#ef4444' : activeAccent} size={48} />
+              {stealthTapCount >= 2 && (
+                <span
+                  className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full"
+                  style={{ backgroundColor: activeAccent, boxShadow: `0 0 8px ${activeAccent}` }}
                 />
-              ))}
+              )}
+            </button>
+            <div className="mt-3 text-sm font-semibold tracking-[0.24em]">
+              PULSE <span style={{ color: activeAccent }}>AUDIO</span>
             </div>
+            <div className="mt-1 text-[10px] font-mono uppercase tracking-[0.18em] text-white/45">
+              {prefs.rigFingerprint
+                ? `${prefs.ownerCallsign || 'SOVEREIGN'} · #${prefs.rigFingerprint}`
+                : 'Sovereign Private Mastering Rig'}
+            </div>
+          </div>
 
-            {lockoutSec > 0 ? (
-              <div className="px-4 py-3 rounded-2xl bg-red-500/15 border border-red-400/40 text-xs font-mono text-red-200 text-center">
-                Security Cooldown · Retry in {lockoutSec}s
+          {tamperDetected && (
+            <div className="rounded-xl bg-red-500/15 border border-red-400/40 px-3 py-2 text-[10px] font-mono text-red-200 flex items-center gap-2">
+              <AlertMark className="w-4 h-4 shrink-0 text-red-300" />
+              <span>Integrity seal mismatch detected. Verify Sovereign Passphrase or Recovery Key.</span>
+            </div>
+          )}
+
+          {/* VIEW 1: CLEAN PRIVATE SIGN IN (ZERO PUBLIC SIGN-UP BUTTON) */}
+          {authTab === 'signin' && (
+            <div className="space-y-3.5">
+              {prefs.ownerEmail && (
+                <div className="px-3 py-2 rounded-xl bg-white/[0.03] border border-white/10 flex items-center justify-between gap-2 text-[10px] font-mono">
+                  <span className="text-white/50 shrink-0">SOLE OWNER</span>
+                  <span className="truncate min-w-0" style={{ color: theme.soft }}>
+                    {prefs.ownerEmail}
+                  </span>
+                </div>
+              )}
+
+              {/* Primary Google OAuth 2.0 + Drive Access Button */}
+              <button
+                type="button"
+                disabled={driveAuthBusy || lockoutSec > 0}
+                onClick={() => handleGoogleDriveSignIn()}
+                className="w-full py-3 px-4 rounded-2xl bg-white text-zinc-950 font-semibold text-xs flex items-center justify-center gap-2.5 active:scale-[0.98] transition cursor-pointer disabled:opacity-60 shadow-lg"
+              >
+                <GoogleColorMark size={18} />
+                {driveAuthBusy ? 'Verifying Google OAuth...' : 'Sign in with Google · Drive'}
+              </button>
+
+              {/* Clean Collapsible Google OAuth Client ID Setup */}
+              <div className="text-center">
+                <button
+                  type="button"
+                  onClick={() => setShowClientIdSetup((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-[10px] font-mono text-white/50 hover:text-white/80 transition cursor-pointer"
+                >
+                  <KeyMark className="w-3 h-3" style={{ color: activeAccent }} />
+                  {showClientIdSetup
+                    ? 'Hide OAuth Client ID Setup'
+                    : prefs.googleClientId
+                    ? 'OAuth Client ID Linked · Edit'
+                    : 'Configure Google OAuth Client ID'}
+                </button>
               </div>
-            ) : (
-              <div className="grid grid-cols-3 gap-3 w-64">
-                {['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'].map((k, idx) =>
-                  k === '' ? (
-                    <div key={idx} />
+
+              {showClientIdSetup && (
+                <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-3.5 space-y-2.5 overflow-hidden">
+                  <div className="text-[10px] font-mono text-white/70 flex items-center gap-1.5">
+                    <KeyMark className="w-3 h-3 shrink-0" style={{ color: activeAccent }} />
+                    <span>Origin-Locked Google Client ID</span>
+                  </div>
+                  <input
+                    type="text"
+                    value={clientIdDraft}
+                    onChange={(e) => setClientIdDraft(e.target.value)}
+                    placeholder="xxxx.apps.googleusercontent.com"
+                    className="w-full px-3 py-2 rounded-xl bg-black/70 border border-white/15 text-[11px] font-mono text-white placeholder:text-white/30 focus:outline-none"
+                  />
+                  <div className="text-[9px] font-mono text-white/45 truncate">
+                    Authorized origin: {displayOrigin}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = clientIdDraft.trim();
+                      if (!clean.includes('.apps.googleusercontent.com')) {
+                        showToast('Must end with .apps.googleusercontent.com');
+                        return;
+                      }
+                      setPrefs((p) => ({ ...p, googleClientId: clean }));
+                      setShowClientIdSetup(false);
+                      showToast('Google OAuth Client ID Saved');
+                      handleGoogleDriveSignIn(clean);
+                    }}
+                    className="w-full py-2 rounded-xl pulse-btn-active text-[10px] font-mono uppercase tracking-[0.12em] cursor-pointer"
+                  >
+                    Save & Connect Drive
+                  </button>
+                </div>
+              )}
+
+              {/* Hardware Fingerprint Unlock */}
+              {prefs.biometricCredId && (
+                <button
+                  type="button"
+                  disabled={bioBusy || lockoutSec > 0}
+                  onClick={handleBiometricUnlock}
+                  className="w-full py-3 px-4 rounded-2xl border flex items-center justify-center gap-2.5 text-xs font-mono uppercase tracking-[0.14em] active:scale-[0.98] transition cursor-pointer disabled:opacity-50"
+                  style={{
+                    backgroundColor: `rgba(${theme.rgb}, 0.14)`,
+                    borderColor: activeAccent,
+                    color: theme.soft,
+                  }}
+                >
+                  <FingerprintMark accent={activeAccent} size={22} />
+                  {bioBusy ? 'Scanning Sensor...' : 'Unlock with Fingerprint'}
+                </button>
+              )}
+
+              {/* PBKDF2-150K Backup PIN Keypad */}
+              {prefs.pinHash && (
+                <div className="pt-2 border-t border-white/10 flex flex-col items-center">
+                  <div className="text-[10px] font-mono uppercase tracking-[0.16em] text-white/45">
+                    Enter 4-Digit Fortress PIN
+                  </div>
+                  <div className="flex gap-3 my-3">
+                    {[0, 1, 2, 3].map((i) => (
+                      <div
+                        key={i}
+                        className="w-3 h-3 rounded-full border transition-all"
+                        style={{
+                          borderColor: lockoutSec > 0 ? '#ef4444' : activeAccent,
+                          backgroundColor: pinEntry.length > i ? activeAccent : 'transparent',
+                          boxShadow: pinEntry.length > i ? `0 0 10px ${activeAccent}` : 'none',
+                        }}
+                      />
+                    ))}
+                  </div>
+                  {lockoutSec > 0 ? (
+                    <div className="px-4 py-2.5 rounded-xl bg-red-500/15 border border-red-400/40 text-xs font-mono text-red-200 text-center">
+                      Fortress Cooldown · Retry in {lockoutSec}s
+                    </div>
                   ) : (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => (k === '⌫' ? setPinEntry((p) => p.slice(0, -1)) : pressDigit(k))}
-                      className="h-14 rounded-2xl bg-white/[0.05] border border-white/10 text-lg font-mono active:scale-95 transition cursor-pointer"
-                    >
-                      {k}
-                    </button>
-                  )
-                )}
+                    <div className="grid grid-cols-3 gap-2 w-56">
+                      {['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'].map((k, idx) =>
+                        k === '' ? (
+                          <div key={idx} />
+                        ) : (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => (k === '⌫' ? setPinEntry((p) => p.slice(0, -1)) : pressDigit(k))}
+                            className="h-11 rounded-xl bg-white/[0.05] border border-white/10 text-base font-mono active:scale-95 transition cursor-pointer"
+                          >
+                            {k}
+                          </button>
+                        )
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Sovereign Secret Passphrase / Recovery Key Unlock */}
+              {(prefs.passphraseHash || prefs.recoveryKeyHash) && (
+                <div className="space-y-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowPassphraseLogin((v) => !v)}
+                    className="w-full text-center text-[10px] font-mono text-white/50 hover:text-white/80 cursor-pointer"
+                  >
+                    {showPassphraseLogin ? 'Hide Passphrase Unlock' : 'Unlock with Secret Passphrase / Master Key'}
+                  </button>
+                  {showPassphraseLogin && (
+                    <div className="flex gap-2">
+                      <input
+                        type="password"
+                        value={passphraseEntry}
+                        onChange={(e) => setPassphraseEntry(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && handlePassphraseUnlock(false)}
+                        placeholder="Passphrase or PULSE-XXXX..."
+                        className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/15 text-xs font-mono text-white placeholder:text-white/30 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={lockoutSec > 0}
+                        onClick={() => handlePassphraseUnlock(false)}
+                        className="px-3.5 py-2 rounded-xl pulse-btn-active text-[10px] font-mono uppercase shrink-0 cursor-pointer disabled:opacity-40"
+                      >
+                        Verify
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Offline Local Entry (ONLY allowed before Fortress Lock is armed) */}
+              {!strictLockActive && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic(8);
+                    setLocked(false);
+                    showToast('Entered Local Offline Mode · Tap Emblem 5x on lock to bind');
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-[11px] font-mono text-white/65 hover:text-white transition cursor-pointer"
+                >
+                  Continue Offline (Local Vault Only)
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* VIEW 2: STEALTH SOVEREIGN OWNER PORTAL (HIDDEN BEHIND 5-TAP EMBLEM) */}
+          {authTab === 'signup' && (
+            <div className="space-y-3.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-mono uppercase tracking-[0.16em]" style={{ color: theme.soft }}>
+                  Stealth Sovereign Portal
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthTab('signin');
+                    setOwnerPortalUnlocked(false);
+                    setGeneratedRecoveryKey('');
+                  }}
+                  className="text-[10px] font-mono text-white/50 hover:text-white cursor-pointer"
+                >
+                  ← Back
+                </button>
               </div>
-            )}
-          </>
-        )}
+
+              {generatedRecoveryKey ? (
+                <div className="rounded-2xl bg-white/[0.04] border p-4 space-y-3 text-center" style={{ borderColor: activeAccent }}>
+                  <div className="text-[10px] font-mono uppercase tracking-[0.18em]" style={{ color: theme.soft }}>
+                    One-Time Sovereign Master Key
+                  </div>
+                  <div className="py-2.5 px-3 rounded-xl bg-black border border-white/15 font-mono text-sm tracking-[0.14em] text-white select-all">
+                    {generatedRecoveryKey}
+                  </div>
+                  <p className="text-[11px] text-white/60 leading-relaxed">
+                    Write this down offline. It is hashed with 150,000-round PBKDF2 and will NEVER be displayed again.
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(generatedRecoveryKey).catch(() => {});
+                        showToast('Master Key copied — store offline');
+                      }}
+                      className="py-2 rounded-xl bg-white/[0.06] text-[10px] font-mono uppercase text-white/80 cursor-pointer"
+                    >
+                      Copy Key
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGeneratedRecoveryKey('');
+                        setAuthTab('signin');
+                        setLocked(false);
+                      }}
+                      className="py-2 rounded-xl pulse-btn-active text-[10px] font-mono uppercase font-semibold cursor-pointer"
+                    >
+                      Enter Rig
+                    </button>
+                  </div>
+                </div>
+              ) : isOwnerBound && !ownerPortalUnlocked ? (
+                <div className="rounded-2xl bg-red-500/10 border border-red-400/30 p-4 space-y-3">
+                  <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-[0.12em] text-red-200">
+                    <Lock className="w-4 h-4 shrink-0" />
+                    <span>Sole Owner Verification Required</span>
+                  </div>
+                  <p className="text-[11px] text-white/65 leading-relaxed">
+                    This rig is sealed to <strong>{prefs.ownerCallsign || prefs.ownerEmail || 'Sole Owner'}</strong>. Enter
+                    your Secret Master Passphrase or Sovereign Recovery Key to re-bind.
+                  </p>
+                  <input
+                    type="password"
+                    value={passphraseEntry}
+                    onChange={(e) => setPassphraseEntry(e.target.value)}
+                    placeholder="Secret Passphrase or PULSE-XXXX..."
+                    className="w-full px-3 py-2.5 rounded-xl bg-black/70 border border-white/15 text-xs font-mono text-white placeholder:text-white/30 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={lockoutSec > 0}
+                    onClick={() => handlePassphraseUnlock(true)}
+                    className="w-full py-2.5 rounded-xl pulse-btn-active text-[11px] font-mono uppercase tracking-[0.14em] cursor-pointer disabled:opacity-40"
+                  >
+                    {lockoutSec > 0 ? `Cooldown ${lockoutSec}s` : 'Verify Sole Ownership'}
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="rounded-xl bg-white/[0.03] border border-white/10 p-3 text-[11px] text-white/70 leading-relaxed">
+                    <span className="font-mono uppercase text-[10px] block mb-1" style={{ color: theme.soft }}>
+                      Nokia-Grade Sovereign Binding
+                    </span>
+                    Seals this rig with 150,000-round PBKDF2 cryptography, a tamper-evident integrity seal, your unique
+                    callsign, and a one-time Master Recovery Key.
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <input
+                      type="text"
+                      value={ownerCallsignDraft}
+                      onChange={(e) => setOwnerCallsignDraft(e.target.value)}
+                      placeholder="Unique Sovereign Callsign (e.g. BORYS // 01)"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs font-mono text-white placeholder:text-white/35 focus:outline-none"
+                    />
+                    <input
+                      type="email"
+                      value={ownerEmailDraft}
+                      onChange={(e) => setOwnerEmailDraft(e.target.value)}
+                      placeholder="Sole Owner Google Email (strict allowlist)"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none"
+                    />
+                    <input
+                      type="password"
+                      value={passphraseDraft}
+                      onChange={(e) => setPassphraseDraft(e.target.value)}
+                      placeholder="Secret Master Passphrase (min 6 chars, PBKDF2)"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs font-mono text-white placeholder:text-white/35 focus:outline-none"
+                    />
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={pinDraft}
+                      onChange={(e) => setPinDraft(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="4-Digit Quick Hardware PIN (PBKDF2)"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs font-mono text-white placeholder:text-white/35 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={clientIdDraft}
+                      onChange={(e) => setClientIdDraft(e.target.value)}
+                      placeholder="Google OAuth Client ID (optional now)"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-[11px] font-mono text-white placeholder:text-white/35 focus:outline-none"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleCompleteOwnerSetup}
+                    className="w-full py-3 rounded-2xl pulse-btn-active text-xs font-mono uppercase tracking-[0.14em] font-semibold cursor-pointer"
+                  >
+                    Seal Sovereign Fortress
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Active Breach-Prevention Architecture Strip */}
+          <div className="pt-3 border-t border-white/10 grid grid-cols-2 gap-1.5 text-[9px] font-mono text-white/55">
+            <div className="px-2.5 py-1.5 rounded-lg bg-white/[0.03] flex items-center gap-1.5 truncate">
+              <KeyMark className="w-3 h-3 shrink-0" style={{ color: activeAccent }} />
+              <span className="truncate">PBKDF2 · 150K Rounds</span>
+            </div>
+            <div className="px-2.5 py-1.5 rounded-lg bg-white/[0.03] flex items-center gap-1.5 truncate">
+              <CloudMark className="w-3 h-3 shrink-0" style={{ color: activeAccent }} />
+              <span className="truncate">Tamper-Sealed · RAM OAuth</span>
+            </div>
+          </div>
+        </div>
 
         {toast && (
-          <div className="fixed bottom-8 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-zinc-900/95 border border-white/15 text-[11px] font-mono text-white">
+          <div
+            className="fixed bottom-6 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-zinc-900/95 border text-[11px] font-mono text-white shadow-xl"
+            style={{ borderColor: `rgba(${theme.rgb}, 0.45)` }}
+          >
             {toast}
           </div>
         )}
@@ -3165,6 +4225,21 @@ function PulseAudioCore() {
 
         {/* Top-Right Utility Controls */}
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(8);
+              setSettingsSection('storage');
+              setShowSettings(true);
+            }}
+            className={`h-9 px-2.5 rounded-xl flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.1em] transition cursor-pointer ${
+              cloudSession ? 'pulse-btn-active' : 'pulse-card text-white/70 hover:text-white'
+            }`}
+            aria-label="Security and Cloud Status"
+          >
+            {cloudSession ? <CloudMark className="w-3.5 h-3.5" /> : <Shield className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">{cloudSession ? 'Drive Live' : 'Vault'}</span>
+          </button>
           <button
             type="button"
             onClick={() => setShowCmd(true)}
@@ -3573,7 +4648,7 @@ function PulseAudioCore() {
               <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-white/[0.04] border border-white/10">
                 {[
                   { id: 'all', label: 'All' },
-                  { id: 'cloud', label: 'Studio Demos' },
+                  { id: 'cloud', label: `Cloud Drive (${tracks.filter((t) => t.source === 'cloud').length})` },
                   { id: 'local', label: `Offline Vault (${tracks.filter((t) => t.source === 'local').length})` },
                   { id: 'playlists', label: 'Playlists' },
                 ].map((t) => (
@@ -3593,6 +4668,55 @@ function PulseAudioCore() {
                 Offline Vault · {formatBytes(vaultBytes)}
               </span>
             </div>
+
+            {/* Google Drive Zero-Trust Cloud Status Strip */}
+            {(libraryTab === 'cloud' || libraryTab === 'all') && (
+              <div className="pulse-card rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <CloudMark className="w-4 h-4 shrink-0" style={{ color: cloudSession ? activeAccent : '#71717a' }} />
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium truncate">
+                      {cloudSession
+                        ? `Google Drive Connected · ${cloudSession.email}`
+                        : 'Google Drive Not Connected (Offline Local Mode)'}
+                    </div>
+                    <div className="text-[10px] font-mono text-white/45 truncate">
+                      {driveStatusMsg ||
+                        (cloudSession
+                          ? `Folder: ${prefs.driveFolderName || 'PULSEAUDIO_LIBRARY'} · Read-Only RAM Token`
+                          : 'Sign in with Google to stream your private Drive folder')}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {cloudSession ? (
+                    <button
+                      type="button"
+                      disabled={cloudSyncing}
+                      onClick={() => syncGoogleDriveLibrary()}
+                      className="px-3 py-1.5 rounded-xl pulse-btn-active text-[10px] font-mono uppercase flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshMark className={`w-3 h-3 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                      {cloudSyncing ? 'Syncing...' : 'Sync Drive'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (prefs.googleClientId) handleGoogleDriveSignIn();
+                        else {
+                          setSettingsSection('storage');
+                          setShowSettings(true);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-xl pulse-btn-active text-[10px] font-mono uppercase flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <GoogleColorMark size={13} /> Connect Drive
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             {libraryTab !== 'playlists' && (
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
@@ -3754,7 +4878,13 @@ function PulseAudioCore() {
                         </div>
                         <div className="flex items-center gap-1.5 mt-1">
                           <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9px] font-mono uppercase text-white/60">
-                            {t.source === 'local' ? 'OFFLINE' : 'DEMO'}
+                            {t.source === 'cloud'
+                              ? t.cachedOffline
+                                ? 'DRIVE · CACHED'
+                                : 'GOOGLE DRIVE'
+                              : t.source === 'local'
+                              ? 'OFFLINE'
+                              : 'DEMO'}
                           </span>
                           <span className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[9px] font-mono text-white/50">
                             {t.mood}
@@ -3763,6 +4893,17 @@ function PulseAudioCore() {
                       </button>
 
                       <div className="flex items-center gap-1 shrink-0">
+                        {t.source === 'cloud' && !t.cachedOffline && (
+                          <button
+                            type="button"
+                            disabled={cachingDriveId === t.id}
+                            onClick={() => handleCacheDriveTrackOffline(t)}
+                            className="w-8 h-8 rounded-lg bg-white/[0.05] flex items-center justify-center text-white/65 hover:text-white cursor-pointer disabled:opacity-40"
+                            aria-label="Save Drive Track Offline"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -4986,6 +6127,143 @@ function PulseAudioCore() {
                 {/* 5. SECURITY & VAULT */}
                 {(settingsSection === 'storage' || settingsSearch.trim()) && (
                   <div className="space-y-3">
+                    {/* Google Login & Zero-Trust Drive Access Control */}
+                    <div className="pulse-card rounded-2xl p-3.5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-xs font-semibold flex items-center gap-2">
+                          <CloudMark className="w-3.5 h-3.5" style={{ color: activeAccent }} />
+                          Google Login & Cloud Drive Security
+                        </div>
+                        <span
+                          className="px-2 py-0.5 rounded-md text-[9px] font-mono uppercase"
+                          style={{
+                            backgroundColor: cloudSession ? `rgba(${theme.rgb}, 0.2)` : 'rgba(255,255,255,0.06)',
+                            color: cloudSession ? theme.soft : 'rgba(255,255,255,0.5)',
+                          }}
+                        >
+                          {cloudSession ? 'RAM Token Live' : 'Disconnected'}
+                        </span>
+                      </div>
+
+                      {cloudSession && (
+                        <div className="rounded-xl bg-white/[0.03] border border-white/10 p-2.5 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium truncate">{cloudSession.name}</div>
+                            <div className="text-[10px] font-mono text-white/50 truncate">
+                              {cloudSession.email} · Scope: drive.readonly
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => syncGoogleDriveLibrary()}
+                            disabled={cloudSyncing}
+                            className="px-2.5 py-1.5 rounded-lg pulse-btn-active text-[10px] font-mono uppercase shrink-0 cursor-pointer"
+                          >
+                            {cloudSyncing ? '...' : 'Sync'}
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="space-y-2">
+                        <div className="text-[10px] font-mono text-white/50">
+                          Owner Google Email Allowlist (Blocks All Other Accounts)
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="email"
+                            value={ownerEmailDraft}
+                            onChange={(e) => setOwnerEmailDraft(e.target.value)}
+                            placeholder="yourname@gmail.com"
+                            className="flex-1 px-3 py-1.5 rounded-xl bg-white/[0.05] border border-white/10 text-xs text-white placeholder:text-white/30"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPrefs((p) => ({ ...p, ownerEmail: ownerEmailDraft.trim().toLowerCase() }));
+                              logSecurityEvent('OWNER_UPDATED', `Updated owner email lock`);
+                              showToast('Owner Email Lock Saved');
+                            }}
+                            className="px-3 py-1.5 rounded-xl pulse-btn-active text-[10px] font-mono uppercase cursor-pointer"
+                          >
+                            Bind
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="text-[10px] font-mono text-white/50">
+                          Google Cloud OAuth Client ID (Origin-Locked to borys-08.github.io)
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={clientIdDraft}
+                            onChange={(e) => setClientIdDraft(e.target.value)}
+                            placeholder="xxxx.apps.googleusercontent.com"
+                            className="flex-1 px-3 py-1.5 rounded-xl bg-white/[0.05] border border-white/10 text-[11px] font-mono text-white placeholder:text-white/30"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const clean = clientIdDraft.trim();
+                              setPrefs((p) => ({ ...p, googleClientId: clean }));
+                              showToast('Saved OAuth Client ID');
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-white/[0.06] text-[10px] font-mono uppercase cursor-pointer"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <div>
+                          <div className="text-xs text-white">Strict Private Folder Only</div>
+                          <div className="text-[10px] font-mono text-white/45">
+                            Only read "{prefs.driveFolderName || 'PULSEAUDIO_LIBRARY'}"
+                          </div>
+                        </div>
+                        <HardwareToggle
+                          checked={prefs.driveStrictFolder}
+                          onChange={(v) => setPrefs((p) => ({ ...p, driveStrictFolder: v }))}
+                          accent={activeAccent}
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs text-white">Show Access Gate on Launch</div>
+                          <div className="text-[10px] font-mono text-white/45">
+                            Open directly to Sign In / Vault screen
+                          </div>
+                        </div>
+                        <HardwareToggle
+                          checked={prefs.requireAuthGate}
+                          onChange={(v) => setPrefs((p) => ({ ...p, requireAuthGate: v }))}
+                          accent={activeAccent}
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={driveAuthBusy}
+                          onClick={() => handleGoogleDriveSignIn(clientIdDraft.trim() || prefs.googleClientId)}
+                          className="px-3.5 py-2 rounded-xl bg-white text-zinc-950 font-semibold text-[11px] flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                        >
+                          <GoogleColorMark size={14} />
+                          {cloudSession ? 'Switch / Re-Verify Google' : 'Sign in with Google'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handlePanicRevokeAndLock}
+                          className="px-3.5 py-2 rounded-xl bg-red-500/20 border border-red-400/40 text-[11px] font-mono text-red-200 flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <LogoutMark className="w-3.5 h-3.5" /> Revoke Token & Lock
+                        </button>
+                      </div>
+                    </div>
+
                     <div className="pulse-card rounded-2xl p-3.5 space-y-3.5">
                       <div className="flex items-center justify-between gap-2">
                         <div className="text-xs font-semibold flex items-center gap-2">
@@ -5105,48 +6383,50 @@ function PulseAudioCore() {
                           ))}
                         </div>
                       </div>
-                    </div>
 
-                    {/* Split IndexedDB Offline Vault */}
-                    <div className="pulse-card rounded-2xl p-3.5 space-y-2.5">
-                      <div className="flex items-center justify-between text-xs font-mono">
-                        <span>Split IndexedDB Offline Vault</span>
-                        <span style={{ color: theme.soft }}>{formatBytes(vaultBytes)}</span>
-                      </div>
-                      <div className="text-[10px] font-mono text-white/45">
-                        Persistent Storage: {persistGranted ? 'Protected by OS' : 'Standard Browser Quota'}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await vaultClearAll();
-                          setVaultBytes(0);
-                          setTracks((prev) => prev.filter((t) => t.source !== 'local'));
-                          showToast('Cleared local offline vault');
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-red-500/20 border border-red-400/40 text-[10px] font-mono text-red-200 cursor-pointer"
-                      >
-                        Clear Local Vault
-                      </button>
-                    </div>
-
-                    <div className="pulse-card rounded-2xl p-3.5 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs text-white">Auto ID3v2 Cover & Tag Extraction</span>
+                      {/* Scorched Earth 10-Fail Self-Defense */}
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
+                        <div>
+                          <div className="text-xs text-white">Scorched-Earth Defense (10 Fails)</div>
+                          <div className="text-[10px] font-mono text-white/45">
+                            Auto-wipes local vault & locks 15m on brute force
+                          </div>
+                        </div>
                         <HardwareToggle
-                          checked={prefs.autoId3}
-                          onChange={(v) => setPrefs((p) => ({ ...p, autoId3: v }))}
+                          checked={Boolean(prefs.scorchedEarth)}
+                          onChange={(v) => setPrefs((p) => ({ ...p, scorchedEarth: v }))}
                           accent={activeAccent}
                         />
                       </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs text-white">Auto LRCLIB Synced Lyrics Fetch</span>
-                        <HardwareToggle
-                          checked={prefs.autoLrclib}
-                          onChange={(v) => setPrefs((p) => ({ ...p, autoLrclib: v }))}
-                          accent={activeAccent}
-                        />
+                    </div>
+
+                    {/* Live Security Audit Log */}
+                    <div className="pulse-card rounded-2xl p-3.5 space-y-2">
+                      <div className="text-[10px] font-mono uppercase tracking-[0.16em] text-white/45">
+                        Recent Security Audit Log (On-Device)
                       </div>
+                      {securityEvents.length === 0 ? (
+                        <div className="text-[11px] font-mono text-white/35">No security events logged yet.</div>
+                      ) : (
+                        <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                          {securityEvents.slice(0, 8).map((ev) => (
+                            <div
+                              key={ev.id}
+                              className="text-[10px] font-mono flex items-center justify-between gap-2 bg-white/[0.02] px-2.5 py-1.5 rounded-lg"
+                            >
+                              <span className="truncate text-white/75">
+                                <span style={{ color: ev.type.includes('BLOCKED') || ev.type.includes('LOCKOUT') ? '#f87171' : theme.soft }}>
+                                  [{ev.type}]
+                                </span>{' '}
+                                {ev.detail}
+                              </span>
+                              <span className="text-white/35 shrink-0">
+                                {new Date(ev.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -5213,6 +6493,9 @@ function PulseAudioCore() {
                           setPrefs(DEFAULT_PREFS);
                           setDsp(DEFAULT_DSP);
                           setPinnedFxMap({});
+                          setSecurityEvents([]);
+                          driveTokenRef.current = null;
+                          setCloudSession(null);
                           setFactoryConfirm(false);
                           showToast('Factory Reset complete');
                         }}
