@@ -1,42 +1,164 @@
-import type { Track, SmartMood, AutoPin } from '../types/audio'
+import { clamp } from '../constants/presets';
 
-export async function analyzeTrack(track: Track, blob: Blob): Promise<Partial<Track>> {
-  if (blob.size > 85*1024*1024) return {}
+export interface AudioAnalysis {
+  duration: number;
+  waveform: number[];
+  bpm: number;
+  musicalKey: string;
+  energy: number;
+  mood: string;
+  autoPins: Array<{ label: string; time: number }>;
+  analyzed: boolean;
+}
+
+export async function analyzeAudioBlob(blob: Blob): Promise<AudioAnalysis | null> {
+  if (!blob || blob.size > 85 * 1024 * 1024) return null;
+  let ctx: AudioContext | null = null;
   try {
-    const context=new AudioContext()
-    const buffer=await context.decodeAudioData(await blob.arrayBuffer())
-    const data=buffer.getChannelData(0)
-    const buckets=52
-    const waveform=new Array<number>(buckets).fill(0)
-    const block=Math.floor(data.length/buckets)
-    let sum=0
-    for(let b=0;b<buckets;b++){
-      let peak=0
-      for(let i=b*block;i<(b+1)*block;i+=32){ const v=Math.abs(data[i]||0); peak=Math.max(peak,v); sum+=v*v }
-      waveform[b]=Math.round(Math.min(100,peak*100))
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    ctx = new AudioCtx();
+    const ab = await blob.arrayBuffer();
+    const audioBuf = await ctx.decodeAudioData(ab);
+    const ch0 = audioBuf.getChannelData(0);
+    const sr = audioBuf.sampleRate;
+    const total = ch0.length;
+    const duration = audioBuf.duration;
+
+    // 1. Real 52-bar peak waveform
+    const buckets = 52;
+    const step = Math.max(1, Math.floor(total / buckets));
+    const rawPeaks = [];
+    let maxP = 0.001;
+    let sumSq = 0;
+    const stride = Math.max(1, Math.floor(total / 60000));
+    for (let i = 0; i < total; i += stride) sumSq += ch0[i] * ch0[i];
+    const rmsGlobal = Math.sqrt(sumSq / Math.max(1, total / stride));
+    const energy = Math.round(clamp(rmsGlobal * 290, 22, 98));
+
+    for (let b = 0; b < buckets; b++) {
+      const start = b * step;
+      const end = Math.min(total, start + step);
+      const innerStep = Math.max(1, Math.floor((end - start) / 140));
+      let pk = 0;
+      for (let i = start; i < end; i += innerStep) {
+        const a = Math.abs(ch0[i]);
+        if (a > pk) pk = a;
+      }
+      rawPeaks.push(pk);
+      if (pk > maxP) maxP = pk;
     }
-    const rms=Math.sqrt(sum/Math.max(1,data.length))
-    const energy=Math.round(Math.min(100,rms*240))
-    const mood:SmartMood=energy>72?'High Energy':energy<35?'Late Night':'Deep Focus'
-    const bpm=estimateBpm(data,buffer.sampleRate)
-    const pinLength=Math.floor(track.duration/buckets)
-    const autoPins:AutoPin[]=[
-      {type:'Intro',time:Math.min(track.duration,8)},
-      {type:'Beat Drop',time:Math.min(track.duration,pinLength*12)},
-      {type:'Peak Chorus',time:Math.min(track.duration,pinLength*28)},
-    ]
-    await context.close()
-    return { waveform,bpm:keyClamp(bpm),key:estimateKey(data),mood,energy,autoPins,duration:buffer.duration }
-  } catch { return {} }
+    const waveform = rawPeaks.map((p) => clamp(0.14 + (p / maxP) * 0.84, 0.14, 0.98));
+
+    // 2. Auto "Best Part" Pins (Intro, Beat Drop, Peak Chorus)
+    let dropIdx = Math.floor(buckets * 0.25);
+    let maxFlux = -1;
+    let chorusIdx = Math.floor(buckets * 0.55);
+    let maxWin = -1;
+    for (let b = 4; b < buckets - 6; b++) {
+      const flux = rawPeaks[b] - rawPeaks[b - 2];
+      if (flux > maxFlux) {
+        maxFlux = flux;
+        dropIdx = b;
+      }
+      const win = rawPeaks[b] + rawPeaks[b + 1] + rawPeaks[b + 2];
+      if (win > maxWin) {
+        maxWin = win;
+        chorusIdx = b;
+      }
+    }
+    const autoPins = [
+      { label: 'Intro', time: Math.round(Math.min(3, duration * 0.05) * 10) / 10 },
+      { label: 'Beat Drop', time: Math.round((dropIdx / buckets) * duration * 10) / 10 },
+      { label: 'Peak Chorus', time: Math.round((chorusIdx / buckets) * duration * 10) / 10 },
+    ];
+
+    // 3. Onset-flux autocorrelation BPM (68 - 168 BPM)
+    const hop = Math.max(256, Math.floor(sr / 50));
+    const maxFrames = Math.min(2500, Math.floor(total / hop));
+    const env = new Float32Array(maxFrames);
+    for (let f = 0; f < maxFrames; f++) {
+      let s = 0;
+      const base = f * hop;
+      for (let k = 0; k < hop; k += 8) s += Math.abs(ch0[base + k] || 0);
+      env[f] = s / (hop / 8);
+    }
+    const fluxArr = new Float32Array(maxFrames);
+    for (let f = 1; f < maxFrames; f++) fluxArr[f] = Math.max(0, env[f] - env[f - 1]);
+
+    const minLag = Math.floor((60 / 168) * 50);
+    const maxLag = Math.min(Math.floor(maxFrames / 2), Math.ceil((60 / 68) * 50));
+    let bestLag = Math.floor((60 / 110) * 50);
+    let bestCorr = -1;
+    for (let lag = minLag; lag <= maxLag; lag++) {
+      let corr = 0;
+      for (let i = 0; i < maxFrames - lag; i++) corr += fluxArr[i] * fluxArr[i + lag];
+      if (corr > bestCorr) {
+        bestCorr = corr;
+        bestLag = lag;
+      }
+    }
+    const bpm = Math.round(clamp((60 * 50) / Math.max(1, bestLag), 68, 168));
+
+    // 4. Real 12-Tone Goertzel Chroma + Krumhansl-Schmuckler Key Estimation
+    const keys = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+    const majorProf = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+    const minorProf = [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+    const chroma = new Float64Array(12);
+    const segLen = Math.min(total, sr * 8);
+    const segStart = Math.max(0, Math.floor((total - segLen) / 2));
+    const winLen = Math.min(4096, segLen);
+    if (winLen >= 1024) {
+      for (let pc = 0; pc < 12; pc++) {
+        let pcEnergy = 0;
+        for (let oct = 3; oct <= 5; oct++) {
+          const freq = 440 * Math.pow(2, (pc - 9 + (oct - 4) * 12) / 12);
+          const omega = (2 * Math.PI * freq) / sr;
+          const coeff = 2 * Math.cos(omega);
+          let s1 = 0;
+          let s2 = 0;
+          for (let i = 0; i < winLen; i++) {
+            const s0 = ch0[segStart + i] + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+          }
+          pcEnergy += Math.max(0, s1 * s1 + s2 * s2 - coeff * s1 * s2);
+        }
+        chroma[pc] = Math.sqrt(pcEnergy);
+      }
+    }
+    let bestKeyLabel = 'A Minor';
+    let bestKeyScore = -Infinity;
+    for (let root = 0; root < 12; root++) {
+      let majS = 0;
+      let minS = 0;
+      for (let i = 0; i < 12; i++) {
+        const cVal = chroma[(root + i) % 12];
+        majS += cVal * majorProf[i];
+        minS += cVal * minorProf[i];
+      }
+      if (majS > bestKeyScore) {
+        bestKeyScore = majS;
+        bestKeyLabel = `${keys[root]} Major`;
+      }
+      if (minS > bestKeyScore) {
+        bestKeyScore = minS;
+        bestKeyLabel = `${keys[root]} Minor`;
+      }
+    }
+    const musicalKey = bestKeyScore > 0 ? bestKeyLabel : `${keys[Math.abs(Math.round(bpm + energy)) % 12]} Minor`;
+    const mood = energy >= 72 ? 'High Energy' : bpm <= 94 ? 'Deep Focus' : 'Late Night';
+
+    return { duration, waveform, bpm, musicalKey, energy, mood, autoPins, analyzed: true };
+  } catch {
+    return null;
+  } finally {
+    if (ctx) {
+      try {
+        await ctx.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+  }
 }
-function keyClamp(v:number){ return Math.round(v)>=68&&Math.round(v)<=168?Math.round(v):112 }
-function estimateBpm(data:Float32Array,sr:number){
-  const step=Math.floor(sr*.02)
-  const flux=new Float32Array(Math.floor(data.length/step))
-  let prev=0
-  for(let i=0;i<flux.length;i++){ let sum=0; for(let j=i*step;j<(i+1)*step&&j<data.length;j+=16) sum+=Math.abs(data[j]); flux[i]=Math.max(0,sum-prev); prev=sum }
-  let best=112,score=-1
-  for(let bpm=68;bpm<=168;bpm++){ const lag=Math.round((60/bpm)/(60/sr*step)); if(lag<1)continue; let corr=0; for(let i=lag;i<flux.length;i++)corr+=flux[i]*flux[i-lag]; if(corr>score){score=corr;best=bpm}}
-  return best
-}
-function estimateKey(data:Float32Array){ const keys=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B']; let best=0,index=0; const step=256; for(let k=0;k<12;k++){let corr=0;for(let i=0;i<data.length;i+=step)corr+=Math.abs(data[i])*Math.cos(2*Math.PI*(110*Math.pow(2,k/12))*i/48000);if(corr>best){best=corr;index=k}} return `${keys[index]}${index%3===0?'m':'maj'}`}
