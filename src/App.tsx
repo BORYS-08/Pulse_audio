@@ -44,53 +44,69 @@ import {
 } from 'lucide-react';
 
 // ============================================================================
-// 1. CONSTANTS, SIGNATURE PURPLE SHADES, LYRIC PALETTES & PRESETS
+// 1. CONSTANTS, LUXURY COLOR COMBINATIONS, LYRIC PALETTES & PRESETS
 // ============================================================================
 
-const PURPLE_SHADES = {
-  amethyst: {
-    id: 'amethyst',
-    name: 'Royal Amethyst',
-    accent: '#8b5cf6',
-    soft: '#ddd6fe',
-    deep: '#170d2b',
-    rgb: '139, 92, 246',
-  },
-  plum: {
-    id: 'plum',
-    name: 'Velvet Plum',
-    accent: '#9333ea',
-    soft: '#e9d5ff',
-    deep: '#1b0a2c',
-    rgb: '147, 51, 234',
-  },
-  obsidian: {
-    id: 'obsidian',
-    name: 'Obsidian Violet',
-    accent: '#7c3aed',
-    soft: '#c4b5fd',
-    deep: '#120a24',
-    rgb: '124, 58, 237',
-  },
-  orchid: {
-    id: 'orchid',
-    name: 'Midnight Orchid',
-    accent: '#c026d3',
-    soft: '#f5d0fe',
-    deep: '#210926',
-    rgb: '192, 38, 211',
-  },
-  indigo: {
-    id: 'indigo',
-    name: 'Ultraviolet Dusk',
-    accent: '#6366f1',
-    soft: '#c7d2fe',
-    deep: '#0d0f29',
-    rgb: '99, 102, 241',
-  },
+const COLOR_THEMES = {
+  amethyst: { id: 'amethyst', name: 'Royal Amethyst', accent: '#8b5cf6', soft: '#ddd6fe', deep: '#170d2b', rgb: '139, 92, 246' },
+  plum: { id: 'plum', name: 'Velvet Plum', accent: '#9333ea', soft: '#e9d5ff', deep: '#1b0a2c', rgb: '147, 51, 234' },
+  obsidian: { id: 'obsidian', name: 'Obsidian Violet', accent: '#7c3aed', soft: '#c4b5fd', deep: '#120a24', rgb: '124, 58, 237' },
+  orchid: { id: 'orchid', name: 'Midnight Orchid', accent: '#c026d3', soft: '#f5d0fe', deep: '#210926', rgb: '192, 38, 211' },
+  indigo: { id: 'indigo', name: 'Ultraviolet Dusk', accent: '#6366f1', soft: '#c7d2fe', deep: '#0d0f29', rgb: '99, 102, 241' },
+  sapphire: { id: 'sapphire', name: 'Sapphire Ice', accent: '#38bdf8', soft: '#bae6fd', deep: '#071c2b', rgb: '56, 189, 248' },
+  emerald: { id: 'emerald', name: 'Emerald Noir', accent: '#10b981', soft: '#a7f3d0', deep: '#052018', rgb: '16, 185, 129' },
+  amber: { id: 'amber', name: 'Champagne Gold', accent: '#f59e0b', soft: '#fde68a', deep: '#241804', rgb: '245, 158, 11' },
+  ember: { id: 'ember', name: 'Kinetic Ember', accent: '#f97316', soft: '#fed7aa', deep: '#241005', rgb: '249, 115, 22' },
+  rose: { id: 'rose', name: 'Velvet Rose', accent: '#ec4899', soft: '#fbcfe8', deep: '#260819', rgb: '236, 72, 153' },
+  crimson: { id: 'crimson', name: 'Crimson Silk', accent: '#ef4444', soft: '#fecaca', deep: '#260909', rgb: '239, 68, 68' },
+  platinum: { id: 'platinum', name: 'Arctic Platinum', accent: '#e4e4e7', soft: '#ffffff', deep: '#18181b', rgb: '228, 228, 231' },
 };
 
-const PURPLE_SHADE_ORDER = ['amethyst', 'plum', 'obsidian', 'orchid', 'indigo'];
+const COLOR_THEME_ORDER = Object.keys(COLOR_THEMES);
+
+function hexToRgbStr(hex) {
+  const clean = String(hex || '#8b5cf6').replace('#', '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return '139, 92, 246';
+  return `${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}`;
+}
+
+function hslToHex(h, s = 82, l = 60) {
+  const sN = s / 100;
+  const lN = l / 100;
+  const k = (n) => (n + h / 30) % 12;
+  const a = sN * Math.min(lN, 1 - lN);
+  const f = (n) => lN - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  const toHex = (x) =>
+    Math.round(x * 255)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(f(0))}${toHex(f(8))}${toHex(f(4))}`;
+}
+
+const SPECTRUM_PALETTES = [
+  { id: 'dual', label: 'Dual Blend', stops: null },
+  { id: 'prism', label: 'Full Prism', stops: ['#8b5cf6', '#38bdf8', '#10b981', '#f59e0b', '#ec4899'] },
+  { id: 'aurora', label: 'Aurora', stops: ['#6366f1', '#38bdf8', '#10b981'] },
+  { id: 'ember', label: 'Sunset Ember', stops: ['#ec4899', '#f97316', '#f59e0b'] },
+  { id: 'theme', label: 'Single Accent', stops: null },
+];
+
+function getBaseColorTheme(shadeKey, customHex = '#8b5cf6') {
+  if (shadeKey === 'custom') {
+    const safeHex = /^#[0-9a-fA-F]{6}$/.test(customHex) ? customHex : '#8b5cf6';
+    return {
+      id: 'custom',
+      name: 'Custom Signature',
+      accent: safeHex,
+      soft: '#f4f4f5',
+      deep: '#121218',
+      rgb: hexToRgbStr(safeHex),
+    };
+  }
+  return COLOR_THEMES[shadeKey] || COLOR_THEMES.amethyst;
+}
 
 const LYRIC_PALETTES = {
   sapphire: {
@@ -169,10 +185,43 @@ const EQ_PRESETS = {
 };
 
 const VIBE_MODES = [
-  { id: 'studio', label: 'Studio', desc: 'Reference linear curve' },
+  { id: 'studio', label: 'Studio', desc: 'Clean reference sound' },
   { id: 'twoAm', label: '2 AM', desc: 'Slowed hall + rain' },
-  { id: 'beast', label: 'Beast', desc: '55Hz sub punch' },
-  { id: 'focus', label: 'Focus', desc: 'Warm + 40Hz gamma' },
+  { id: 'beast', label: 'Beast', desc: 'Deep 55Hz bass punch' },
+  { id: 'focus', label: 'Focus', desc: 'Warm + 40Hz calm' },
+];
+
+const STUDIO_FX_PRESETS = [
+  {
+    id: 'fx-concert',
+    label: 'Concert Hall',
+    patch: { reverbEnabled: true, reverbWet: 0.52, chorusEnabled: true, echoEnabled: false, lofiEnabled: false },
+  },
+  {
+    id: 'fx-echo',
+    label: 'Echo Chamber',
+    patch: { echoEnabled: true, echoTime: 0.34, echoFeedback: 0.42, echoWet: 0.4, reverbEnabled: true, reverbWet: 0.25 },
+  },
+  {
+    id: 'fx-rainy',
+    label: 'Stormy Night',
+    patch: { slowedReverb: true, tapeSpeed: 0.88, reverbEnabled: true, reverbWet: 0.44, rainGain: 0.45, thunderGain: 0.35 },
+  },
+  {
+    id: 'fx-lofi',
+    label: 'Lo-Fi Tape',
+    patch: { lofiEnabled: true, vinylGain: 0.42, reverbEnabled: true, reverbWet: 0.24, echoEnabled: false },
+  },
+  {
+    id: 'fx-ocean',
+    label: 'Coastal Breeze',
+    patch: { oceanGain: 0.46, windGain: 0.26, chorusEnabled: true, reverbEnabled: true, reverbWet: 0.3 },
+  },
+  {
+    id: 'fx-club8d',
+    label: '8D Club',
+    patch: { spatial8d: true, spatialSpeed: 0.2, subExciter: true, subDrive: 0.62, chorusEnabled: true },
+  },
 ];
 
 const DEVICE_PROFILES = {
@@ -184,6 +233,15 @@ const DEVICE_PROFILES = {
 
 const DEFAULT_PREFS = {
   purpleShade: 'amethyst',
+  customAccentHex: '#8b5cf6',
+  customSecondaryHex: '#38bdf8',
+  customHue: 262,
+  customSat: 84,
+  customLight: 64,
+  customSecHue: 199,
+  spectrumPalette: 'dual',
+  rigPreset: 'flagship',
+  ownerDiagnostics: false,
   lyricReactive: true,
   pureOled: true,
   auraIntensity: 0.72,
@@ -234,10 +292,20 @@ const DEFAULT_DSP = {
   vocalStripper: false,
   spatial8d: false,
   spatialSpeed: 0.18,
+  reverbEnabled: false,
+  reverbWet: 0.42,
   slowedReverb: false,
   tapeSpeed: 0.86,
-  reverbWet: 0.42,
+  echoEnabled: false,
+  echoTime: 0.32,
+  echoFeedback: 0.38,
+  echoWet: 0.36,
+  lofiEnabled: false,
+  chorusEnabled: false,
   rainGain: 0,
+  thunderGain: 0,
+  oceanGain: 0,
+  windGain: 0,
   vinylGain: 0,
   brownGain: 0,
   gammaGain: 0,
@@ -368,11 +436,31 @@ const STORAGE_KEYS = {
   prefs: 'pulse_audio_prefs_v2',
   dsp: 'pulse_audio_dsp_v2',
   pinned: 'pulse_audio_pinned_v2',
+  customPresets: 'pulse_audio_custom_presets_v1',
   playlists: 'pulse_audio_playlists_v2',
   history: 'pulse_audio_history_v2',
   lockout: 'pulse_audio_lockout_v2',
   secLog: 'pulse_audio_seclog_v2',
 };
+
+const SECURITY_PREF_KEYS = [
+  'pinCode',
+  'pinHash',
+  'pinSalt',
+  'passphraseHash',
+  'passphraseSalt',
+  'recoveryKeyHash',
+  'recoveryKeySalt',
+  'rigFingerprint',
+  'ownerCallsign',
+  'ownerName',
+  'ownerEmail',
+  'googleClientId',
+  'scorchedEarth',
+  'integritySeal',
+  'biometricCredId',
+  'requireAuthGate',
+];
 
 function safeReadJson(key, fallback) {
   try {
@@ -710,8 +798,8 @@ function makeSeedWaveform(seedStr, len = 52) {
   return bars;
 }
 
-function getLineMoodPalette(lineText, baseShadeKey) {
-  const base = PURPLE_SHADES[baseShadeKey] || PURPLE_SHADES.amethyst;
+function getLineMoodPalette(lineText, baseShadeKey, customHex = '#8b5cf6') {
+  const base = getBaseColorTheme(baseShadeKey, customHex);
   const clean = (lineText || '').toLowerCase();
   if (!clean) {
     return { ...base, label: base.name, isReactive: false };
@@ -759,14 +847,14 @@ function getLineMoodPalette(lineText, baseShadeKey) {
   return { ...base, label: base.name, isReactive: false };
 }
 
-function resolveLyricTheme(baseShadeKey, lyricReactive, currentLineText, fullLyrics = [], isActiveLine = true) {
-  const base = PURPLE_SHADES[baseShadeKey] || PURPLE_SHADES.amethyst;
+function resolveLyricTheme(baseShadeKey, lyricReactive, currentLineText, fullLyrics = [], isActiveLine = true, customHex = '#8b5cf6') {
+  const base = getBaseColorTheme(baseShadeKey, customHex);
   if (!lyricReactive) {
     return { ...base, label: base.name, isReactive: false };
   }
 
   if (isActiveLine && currentLineText) {
-    const linePal = getLineMoodPalette(currentLineText, baseShadeKey);
+    const linePal = getLineMoodPalette(currentLineText, baseShadeKey, customHex);
     if (linePal.isReactive) return linePal;
     const clean = currentLineText.toLowerCase();
     if (SIGNATURE_PURPLE_WORDS.some((w) => clean.includes(w))) {
@@ -1379,6 +1467,28 @@ class PulseDspEngine {
     sideSum.gain.value = 0;
     const vocalOut = this.ctx.createGain();
 
+    // 4b. Lo-Fi Warmth Filter + Stereo Chorus Widener
+    const lofiFilter = this.ctx.createBiquadFilter();
+    lofiFilter.type = 'lowpass';
+    lofiFilter.frequency.value = 20000;
+    lofiFilter.Q.value = 0.7;
+
+    const chorusDry = this.ctx.createGain();
+    chorusDry.gain.value = 1;
+    const chorusDelay = this.ctx.createDelay(0.1);
+    chorusDelay.delayTime.value = 0.018;
+    const chorusLfo = this.ctx.createOscillator();
+    chorusLfo.type = 'sine';
+    chorusLfo.frequency.value = 0.45;
+    const chorusDepth = this.ctx.createGain();
+    chorusDepth.gain.value = 0.004;
+    chorusLfo.connect(chorusDepth);
+    chorusDepth.connect(chorusDelay.delayTime);
+    chorusLfo.start();
+    const chorusWet = this.ctx.createGain();
+    chorusWet.gain.value = 0;
+    const chorusOut = this.ctx.createGain();
+
     // 5. 8D Spatial Orbit + Pinna Depth Filter
     const panner8d = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : this.ctx.createGain();
     const pinnaFilter = this.ctx.createBiquadFilter();
@@ -1407,6 +1517,20 @@ class PulseDspEngine {
     const convolver = this.ctx.createConvolver();
     convolver.buffer = createHallImpulse(this.ctx, 3.0, 2.5);
     const revOut = this.ctx.createGain();
+
+    // 6b. Stereo Studio Echo / Feedback Delay
+    const echoDry = this.ctx.createGain();
+    echoDry.gain.value = 1;
+    const echoDelay = this.ctx.createDelay(1.5);
+    echoDelay.delayTime.value = 0.32;
+    const echoFeedback = this.ctx.createGain();
+    echoFeedback.gain.value = 0.38;
+    const echoTone = this.ctx.createBiquadFilter();
+    echoTone.type = 'lowpass';
+    echoTone.frequency.value = 4200;
+    const echoWet = this.ctx.createGain();
+    echoWet.gain.value = 0;
+    const echoOut = this.ctx.createGain();
 
     // 7. Sleep Wind-Down Lowpass + Gain
     const sleepLpf = this.ctx.createBiquadFilter();
@@ -1449,7 +1573,14 @@ class PulseDspEngine {
     invertR.connect(sideSum);
     sideSum.connect(vocalOut);
 
-    vocalOut.connect(panner8d);
+    vocalOut.connect(lofiFilter);
+    lofiFilter.connect(chorusDry);
+    chorusDry.connect(chorusOut);
+    lofiFilter.connect(chorusDelay);
+    chorusDelay.connect(chorusWet);
+    chorusWet.connect(chorusOut);
+
+    chorusOut.connect(panner8d);
     panner8d.connect(pinnaFilter);
 
     pinnaFilter.connect(dryRev);
@@ -1458,7 +1589,16 @@ class PulseDspEngine {
     convolver.connect(wetRev);
     wetRev.connect(revOut);
 
-    revOut.connect(sleepLpf);
+    revOut.connect(echoDry);
+    echoDry.connect(echoOut);
+    revOut.connect(echoDelay);
+    echoDelay.connect(echoTone);
+    echoTone.connect(echoFeedback);
+    echoFeedback.connect(echoDelay);
+    echoTone.connect(echoWet);
+    echoWet.connect(echoOut);
+
+    echoOut.connect(sleepLpf);
     sleepLpf.connect(sleepGain);
     sleepGain.connect(limiter);
     limiter.connect(balancePan);
@@ -1466,7 +1606,7 @@ class PulseDspEngine {
     masterGain.connect(analyser);
     analyser.connect(this.ctx.destination);
 
-    // 4 Procedural Atmosphere Layer Generators
+    // 7 Procedural Weather & Atmosphere Layer Generators
     const ambBus = this.ctx.createGain();
     ambBus.connect(limiter);
 
@@ -1524,6 +1664,76 @@ class PulseDspEngine {
     brownGain.connect(ambBus);
     brownSrc.start();
 
+    // Rolling Thunderstorm (Deep Rumble LFO)
+    const thunderSrc = this.ctx.createBufferSource();
+    thunderSrc.buffer = makeNoiseBuf('brown');
+    thunderSrc.loop = true;
+    const thunderFilter = this.ctx.createBiquadFilter();
+    thunderFilter.type = 'lowpass';
+    thunderFilter.frequency.value = 140;
+    const thunderMod = this.ctx.createGain();
+    thunderMod.gain.value = 0.55;
+    const thunderLfo = this.ctx.createOscillator();
+    thunderLfo.type = 'sine';
+    thunderLfo.frequency.value = 0.14;
+    const thunderLfoDepth = this.ctx.createGain();
+    thunderLfoDepth.gain.value = 0.45;
+    thunderLfo.connect(thunderLfoDepth);
+    thunderLfoDepth.connect(thunderMod.gain);
+    thunderLfo.start();
+    const thunderGain = this.ctx.createGain();
+    thunderGain.gain.value = 0;
+    thunderSrc.connect(thunderFilter);
+    thunderFilter.connect(thunderMod);
+    thunderMod.connect(thunderGain);
+    thunderGain.connect(ambBus);
+    thunderSrc.start();
+
+    // Ocean Waves Surf Swell
+    const oceanSrc = this.ctx.createBufferSource();
+    oceanSrc.buffer = makeNoiseBuf('brown');
+    oceanSrc.loop = true;
+    const oceanFilter = this.ctx.createBiquadFilter();
+    oceanFilter.type = 'lowpass';
+    oceanFilter.frequency.value = 540;
+    const oceanLfo = this.ctx.createOscillator();
+    oceanLfo.type = 'sine';
+    oceanLfo.frequency.value = 0.11;
+    const oceanLfoFreq = this.ctx.createGain();
+    oceanLfoFreq.gain.value = 340;
+    oceanLfo.connect(oceanLfoFreq);
+    oceanLfoFreq.connect(oceanFilter.frequency);
+    oceanLfo.start();
+    const oceanGain = this.ctx.createGain();
+    oceanGain.gain.value = 0;
+    oceanSrc.connect(oceanFilter);
+    oceanFilter.connect(oceanGain);
+    oceanGain.connect(ambBus);
+    oceanSrc.start();
+
+    // Night Wind / Forest Breeze
+    const windSrc = this.ctx.createBufferSource();
+    windSrc.buffer = makeNoiseBuf('rain');
+    windSrc.loop = true;
+    const windFilter = this.ctx.createBiquadFilter();
+    windFilter.type = 'bandpass';
+    windFilter.frequency.value = 520;
+    windFilter.Q.value = 3.2;
+    const windLfo = this.ctx.createOscillator();
+    windLfo.type = 'sine';
+    windLfo.frequency.value = 0.18;
+    const windLfoFreq = this.ctx.createGain();
+    windLfoFreq.gain.value = 240;
+    windLfo.connect(windLfoFreq);
+    windLfoFreq.connect(windFilter.frequency);
+    windLfo.start();
+    const windGain = this.ctx.createGain();
+    windGain.gain.value = 0;
+    windSrc.connect(windFilter);
+    windFilter.connect(windGain);
+    windGain.connect(ambBus);
+    windSrc.start();
+
     const gOscL = this.ctx.createOscillator();
     const gOscR = this.ctx.createOscillator();
     gOscL.frequency.value = 200;
@@ -1547,6 +1757,8 @@ class PulseDspEngine {
       shaper,
       dryVocalGain,
       sideSum,
+      lofiFilter,
+      chorusWet,
       panner8d,
       pinnaFilter,
       lfo8d,
@@ -1554,6 +1766,9 @@ class PulseDspEngine {
       lfoPinnaGain,
       dryRev,
       wetRev,
+      echoDelay,
+      echoFeedback,
+      echoWet,
       sleepLpf,
       sleepGain,
       limiter,
@@ -1561,6 +1776,9 @@ class PulseDspEngine {
       masterGain,
       analyser,
       rainGain,
+      thunderGain,
+      oceanGain,
+      windGain,
       vinylGain,
       brownGain,
       gammaGain,
@@ -1569,6 +1787,20 @@ class PulseDspEngine {
 
   getActiveEl() {
     return this.decks[this.activeSlot] || null;
+  }
+
+  stopAndClear() {
+    this.decks.forEach((el, idx) => {
+      if (el) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load?.();
+      }
+      if (this.deckUrls[idx]) {
+        URL.revokeObjectURL(this.deckUrls[idx]);
+        this.deckUrls[idx] = null;
+      }
+    });
   }
 
   getActiveBlobCount() {
@@ -1662,20 +1894,35 @@ class PulseDspEngine {
     n.dryVocalGain.gain.setTargetAtTime(vs ? 0 : 1, now, 0.04);
     n.sideSum.gain.setTargetAtTime(vs ? 1.45 : 0, now, 0.04);
 
+    const lofiOn = !bypassHeavy && dsp.lofiEnabled;
+    n.lofiFilter.frequency.setTargetAtTime(lofiOn ? 3100 : 20000, now, 0.05);
+    n.lofiFilter.Q.setTargetAtTime(lofiOn ? 2.1 : 0.7, now, 0.05);
+
+    const chorusOn = !bypassHeavy && dsp.chorusEnabled;
+    n.chorusWet.gain.setTargetAtTime(chorusOn ? 0.42 : 0, now, 0.05);
+
     const d8 = !bypassHeavy && dsp.spatial8d;
     n.lfo8d.frequency.setTargetAtTime(clamp(dsp.spatialSpeed || 0.18, 0.08, 0.5), now, 0.05);
     n.lfoPanGain.gain.setTargetAtTime(d8 ? 0.86 : 0, now, 0.06);
     n.pinnaFilter.frequency.setTargetAtTime(d8 ? 11000 : 18500, now, 0.06);
     n.lfoPinnaGain.gain.setTargetAtTime(d8 ? 5200 : 0, now, 0.06);
 
-    const revOn = !bypassHeavy && dsp.slowedReverb;
+    const revOn = !bypassHeavy && (dsp.reverbEnabled || dsp.slowedReverb);
     const wet = revOn ? clamp(dsp.reverbWet || 0.42, 0, 0.85) : 0;
     n.dryRev.gain.setTargetAtTime(1 - wet * 0.35, now, 0.05);
     n.wetRev.gain.setTargetAtTime(wet * 1.15, now, 0.05);
 
+    const echoOn = !bypassHeavy && dsp.echoEnabled;
+    n.echoDelay.delayTime.setTargetAtTime(clamp(dsp.echoTime || 0.32, 0.1, 0.85), now, 0.05);
+    n.echoFeedback.gain.setTargetAtTime(echoOn ? clamp(dsp.echoFeedback || 0.38, 0.05, 0.72) : 0, now, 0.05);
+    n.echoWet.gain.setTargetAtTime(echoOn ? clamp(dsp.echoWet || 0.36, 0, 0.75) : 0, now, 0.05);
+
     this.decks.forEach((el) => this.applyTapeRate(el, bypassHeavy ? { ...dsp, slowedReverb: false } : dsp));
 
     n.rainGain.gain.setTargetAtTime(bypassHeavy ? 0 : (dsp.rainGain || 0) * 0.38, now, 0.05);
+    n.thunderGain.gain.setTargetAtTime(bypassHeavy ? 0 : (dsp.thunderGain || 0) * 0.65, now, 0.05);
+    n.oceanGain.gain.setTargetAtTime(bypassHeavy ? 0 : (dsp.oceanGain || 0) * 0.48, now, 0.05);
+    n.windGain.gain.setTargetAtTime(bypassHeavy ? 0 : (dsp.windGain || 0) * 0.36, now, 0.05);
     n.vinylGain.gain.setTargetAtTime(bypassHeavy ? 0 : (dsp.vinylGain || 0) * 0.42, now, 0.05);
     n.brownGain.gain.setTargetAtTime(bypassHeavy ? 0 : (dsp.brownGain || 0) * 0.28, now, 0.05);
     n.gammaGain.gain.setTargetAtTime(bypassHeavy ? 0 : (dsp.gammaGain || 0) * 0.16, now, 0.05);
@@ -2161,13 +2408,13 @@ function WaveformScrubber({
             style={{
               left: `${clamp((pin.time / duration) * 100, 2, 98)}%`,
               backgroundColor: '#fff',
-              boxShadow: `0 0 8px ${accent}`,
+              boxShadow: `0 0 6px ${accent}`,
             }}
           />
         ))}
 
       <div
-        className="absolute top-0.5 bottom-0.5 w-0.5 rounded-full bg-white pointer-events-none"
+        className="absolute top-0.5 bottom-0.5 w-[2px] rounded-full bg-white pointer-events-none"
         style={{
           left: `${progress * 100}%`,
           boxShadow: `0 0 10px ${accent}`,
@@ -2177,7 +2424,7 @@ function WaveformScrubber({
   );
 }
 
-function SpectrumCanvas({ engine, isPlaying, accent, fpsCap = 60 }) {
+function SpectrumCanvas({ engine, isPlaying, accent, secondaryAccent = '#38bdf8', spectrumPalette = 'dual', fpsCap = 60 }) {
   const canvasRef = useRef(null);
   const peaksRef = useRef(new Float32Array(32));
   const dataRef = useRef(new Uint8Array(128));
@@ -2226,6 +2473,22 @@ function SpectrumCanvas({ engine, isPlaying, accent, fpsCap = 60 }) {
       const barW = Math.max(2 * dpr, (w - gap * (bars + 1)) / bars);
       const centerY = h * 0.55;
 
+      // Build multi-color horizontal gradient across the spectrum
+      let barFill = accent;
+      if (spectrumPalette !== 'theme') {
+        const grad = ctx.createLinearGradient(0, 0, w, 0);
+        const preset = SPECTRUM_PALETTES.find((p) => p.id === spectrumPalette);
+        if (preset?.stops?.length) {
+          preset.stops.forEach((col, idx) => {
+            grad.addColorStop(idx / Math.max(1, preset.stops.length - 1), col);
+          });
+        } else {
+          grad.addColorStop(0, accent);
+          grad.addColorStop(1, secondaryAccent || '#38bdf8');
+        }
+        barFill = grad;
+      }
+
       for (let i = 0; i < bars; i++) {
         const binIdx = Math.min(dataRef.current.length - 1, Math.floor((i / bars) * 64));
         const val = (dataRef.current[binIdx] || 0) / 255;
@@ -2237,7 +2500,7 @@ function SpectrumCanvas({ engine, isPlaying, accent, fpsCap = 60 }) {
         else peaks[i] = Math.max(0, peaks[i] - 1.4 * dpr);
 
         const x = gap + i * (barW + gap);
-        ctx.fillStyle = accent;
+        ctx.fillStyle = barFill;
         ctx.fillRect(x, centerY - bh, barW, bh);
 
         ctx.globalAlpha = 0.28;
@@ -2251,7 +2514,7 @@ function SpectrumCanvas({ engine, isPlaying, accent, fpsCap = 60 }) {
 
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [engine, isPlaying, accent, fpsCap]);
+  }, [engine, isPlaying, accent, secondaryAccent, spectrumPalette, fpsCap]);
 
   return <canvas ref={canvasRef} className="w-full h-full block rounded-2xl" />;
 }
@@ -2271,6 +2534,9 @@ function PulseAudioCore() {
     ...safeReadJson(STORAGE_KEYS.dsp, {}),
   }));
   const [pinnedFxMap, setPinnedFxMap] = useState(() => safeReadJson(STORAGE_KEYS.pinned, {}));
+  const [customPresets, setCustomPresets] = useState(() => safeReadJson(STORAGE_KEYS.customPresets, []));
+  const [presetNameDraft, setPresetNameDraft] = useState('');
+  const [showPresetCreator, setShowPresetCreator] = useState(false);
   const [playlists, setPlaylists] = useState(() =>
     safeReadJson(STORAGE_KEYS.playlists, [
       { id: 'pl-late-night', name: 'Late Night Sessions', trackIds: ['demo-midnight-drive', 'demo-obsidian-rain'] },
@@ -2309,6 +2575,7 @@ function PulseAudioCore() {
   const [moodFilter, setMoodFilter] = useState('all');
   const [librarySearch, setLibrarySearch] = useState('');
   const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [playlistPickerTrackId, setPlaylistPickerTrackId] = useState(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
 
@@ -2361,6 +2628,7 @@ function PulseAudioCore() {
   );
   const [lockoutSec, setLockoutSec] = useState(0);
   const [factoryConfirm, setFactoryConfirm] = useState(false);
+  const [wipeVaultConfirm, setWipeVaultConfirm] = useState(false);
 
   // Hardware, Telemetry & Visual Polish
   const [tilt, setTilt] = useState({ x: 0, y: 0 });
@@ -2377,6 +2645,7 @@ function PulseAudioCore() {
   const driveTokenRef = useRef(null); // STRICT RAM-ONLY OAuth Access Token { token, expiresAt }
   const demoBlobsRef = useRef({});
   const memoryBlobsRef = useRef({});
+  const memoryBlobOrderRef = useRef([]); // Strict 2-track LRU RAM cache
   const coverUrlsRef = useRef({});
   const listenLoggedRef = useRef({});
   const toastTimerRef = useRef(null);
@@ -2385,6 +2654,8 @@ function PulseAudioCore() {
   const hiddenAtRef = useRef(0);
   const stealthTapTimerRef = useRef(null);
   const fileInputRef = useRef(null);
+  const activeLyricRef = useRef(null);
+  const wakeLockRef = useRef(null);
 
   if (!engineRef.current) {
     engineRef.current = new PulseDspEngine();
@@ -2409,15 +2680,40 @@ function PulseAudioCore() {
     toastTimerRef.current = setTimeout(() => setToast(''), 2300);
   }, []);
 
+  const cacheBlobLru = useCallback((trackId, blob) => {
+    if (!trackId || !blob) return;
+    memoryBlobsRef.current[trackId] = blob;
+    const order = memoryBlobOrderRef.current.filter((id) => id !== trackId);
+    order.push(trackId);
+    while (order.length > 2) {
+      const oldest = order.shift();
+      if (oldest) delete memoryBlobsRef.current[oldest];
+    }
+    memoryBlobOrderRef.current = order;
+  }, []);
+
+  const updateSecurityPrefs = useCallback((patchOrFn) => {
+    setPrefs((prev) => {
+      const patch = typeof patchOrFn === 'function' ? patchOrFn(prev) : patchOrFn;
+      const next = { ...prev, ...patch };
+      if (next.integritySeal || next.rigFingerprint || next.passphraseHash) {
+        computeIntegritySeal(next).then((seal) => {
+          setPrefs((cur) => (cur.integritySeal === seal ? cur : { ...cur, integritySeal: seal }));
+        });
+      }
+      return next;
+    });
+  }, []);
+
   const cyclePurpleShade = useCallback(
     (dir = 1) => {
       triggerHaptic(10);
       setPrefs((p) => {
-        const idx = PURPLE_SHADE_ORDER.indexOf(p.purpleShade);
-        const nextIdx = (idx + dir + PURPLE_SHADE_ORDER.length) % PURPLE_SHADE_ORDER.length;
-        const nextShade = PURPLE_SHADE_ORDER[nextIdx];
-        const shadeObj = PURPLE_SHADES[nextShade];
-        showToast(`Signature Shade · ${shadeObj.name}`);
+        const idx = COLOR_THEME_ORDER.indexOf(p.purpleShade);
+        const nextIdx = (idx + dir + COLOR_THEME_ORDER.length) % COLOR_THEME_ORDER.length;
+        const nextShade = COLOR_THEME_ORDER[nextIdx];
+        const shadeObj = COLOR_THEMES[nextShade];
+        showToast(`Theme · ${shadeObj.name}`);
         return { ...p, purpleShade: nextShade, lyricReactive: false };
       });
     },
@@ -2458,14 +2754,16 @@ function PulseAudioCore() {
         prefs.lyricReactive,
         activeLyricText,
         currentTrack?.lyrics || [],
-        isPlaying || currentTime > 0.2
+        isPlaying || currentTime > 0.2,
+        prefs.customAccentHex
       ),
-    [prefs.purpleShade, prefs.lyricReactive, activeLyricText, currentTrack, isPlaying, currentTime]
+    [prefs.purpleShade, prefs.lyricReactive, activeLyricText, currentTrack, isPlaying, currentTime, prefs.customAccentHex]
   );
 
   const activeAccent = theme.accent;
   const hasVaultSecurity = Boolean(prefs.pinHash || prefs.pinCode || prefs.passphraseHash || prefs.biometricCredId);
   const isOwnerBound = Boolean(prefs.ownerEmail || hasVaultSecurity || prefs.rigFingerprint);
+  const showOwnerInfo = Boolean(prefs.ownerDiagnostics);
 
   const weeklyAnthem = useMemo(() => {
     const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
@@ -2517,6 +2815,7 @@ function PulseAudioCore() {
   useEffect(() => safeWriteJson(STORAGE_KEYS.prefs, prefs), [prefs]);
   useEffect(() => safeWriteJson(STORAGE_KEYS.dsp, dsp), [dsp]);
   useEffect(() => safeWriteJson(STORAGE_KEYS.pinned, pinnedFxMap), [pinnedFxMap]);
+  useEffect(() => safeWriteJson(STORAGE_KEYS.customPresets, customPresets), [customPresets]);
   useEffect(() => safeWriteJson(STORAGE_KEYS.playlists, playlists), [playlists]);
   useEffect(() => safeWriteJson(STORAGE_KEYS.history, listenHistory.slice(-200)), [listenHistory]);
   useEffect(
@@ -2670,6 +2969,41 @@ function PulseAudioCore() {
     engineRef.current?.applyDsp(dsp, prefs, volume, muted, effectivePowerTier === 'saver');
   }, [dsp, prefs, volume, muted, effectivePowerTier]);
 
+  // Smooth Auto-Scroll for Active Synced Lyric Line
+  useEffect(() => {
+    if (activePage !== 'deck' || activeLyricIndex < 0) return;
+    activeLyricRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [activeLyricIndex, activePage]);
+
+  // Screen Wake Lock for Night Clock & Zen Mode
+  useEffect(() => {
+    let active = true;
+    const acquire = async () => {
+      try {
+        if ((nightClock || zenMode) && navigator.wakeLock?.request) {
+          const sentinel = await navigator.wakeLock.request('screen');
+          if (active) wakeLockRef.current = sentinel;
+          else sentinel.release().catch(() => {});
+        }
+      } catch {
+        // Ignore unsupported or battery-restricted wake locks
+      }
+    };
+    if (nightClock || zenMode) {
+      acquire();
+    } else if (wakeLockRef.current) {
+      wakeLockRef.current.release().catch(() => {});
+      wakeLockRef.current = null;
+    }
+    return () => {
+      active = false;
+      if (wakeLockRef.current) {
+        wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+    };
+  }, [nightClock, zenMode]);
+
   // ---------------- SECURITY HANDLERS ----------------
   const handleBiometricUnlock = useCallback(async () => {
     if (!prefs.biometricCredId || bioBusy) return;
@@ -2697,14 +3031,14 @@ function PulseAudioCore() {
     try {
       const credId = await registerHardwareBiometric();
       triggerHaptic([12, 24, 12]);
-      setPrefs((p) => ({ ...p, biometricCredId: credId }));
+      updateSecurityPrefs({ biometricCredId: credId });
       showToast('Hardware Fingerprint Linked');
     } catch (err) {
       showToast(err?.message || 'Biometric setup requires HTTPS device');
     } finally {
       setBioBusy(false);
     }
-  }, [bioBusy, triggerHaptic, showToast]);
+  }, [bioBusy, triggerHaptic, updateSecurityPrefs, showToast]);
 
   const handleSaveSecurePin = useCallback(async () => {
     if (pinDraft.length !== 4) {
@@ -2713,17 +3047,11 @@ function PulseAudioCore() {
     }
     const salt = generateRandomHex(16);
     const digest = await derivePbkdf2Fortress(pinDraft, salt);
-    setPrefs((p) => {
-      const next = { ...p, pinSalt: salt, pinHash: digest, pinCode: '' };
-      computeIntegritySeal(next).then((seal) => {
-        setPrefs((cur) => ({ ...cur, integritySeal: seal }));
-      });
-      return next;
-    });
+    updateSecurityPrefs({ pinSalt: salt, pinHash: digest, pinCode: '' });
     setPinDraft('');
     triggerHaptic(14);
     showToast('PBKDF2-150K Salted Vault PIN Saved');
-  }, [pinDraft, triggerHaptic, showToast]);
+  }, [pinDraft, triggerHaptic, updateSecurityPrefs, showToast]);
 
   const logSecurityEvent = useCallback((type, detail) => {
     setSecurityEvents((prev) => [
@@ -2845,13 +3173,22 @@ function PulseAudioCore() {
               const signedEmail = (profile?.email || '').toLowerCase().trim();
               const boundEmail = (prefs.ownerEmail || '').toLowerCase().trim();
 
-              // ZERO-TRUST SINGLE-OWNER LOCKDOWN
-              if (boundEmail && signedEmail !== boundEmail) {
+              // ZERO-TRUST SINGLE-OWNER LOCKDOWN (Fix 3: block auto-bind if rig already sealed without email)
+              if ((boundEmail && signedEmail !== boundEmail) || (!boundEmail && isOwnerBound && locked)) {
                 await revokeGoogleAccessToken(token);
                 driveTokenRef.current = null;
                 setCloudSession(null);
-                logSecurityEvent('BLOCKED_LOGIN', `Rejected unauthorized Google account: ${signedEmail || 'unknown'}`);
-                showToast('Unauthorized account · Token immediately revoked');
+                logSecurityEvent(
+                  'BLOCKED_LOGIN',
+                  boundEmail
+                    ? `Rejected unauthorized Google account: ${signedEmail || 'unknown'}`
+                    : `Blocked unbound Google login on sealed rig: ${signedEmail || 'unknown'}`
+                );
+                showToast(
+                  boundEmail
+                    ? 'Unauthorized account · Token immediately revoked'
+                    : 'Bind your Gmail inside Settings first · Token revoked'
+                );
                 setDriveAuthBusy(false);
                 return;
               }
@@ -2866,16 +3203,15 @@ function PulseAudioCore() {
                 expiresAt,
               });
 
-              // First-time owner auto-binding if not yet bound
+              // First-time owner auto-binding if rig is not yet bound
               if (!boundEmail && signedEmail) {
-                setPrefs((p) => ({
-                  ...p,
+                updateSecurityPrefs((p) => ({
                   ownerEmail: signedEmail,
                   ownerName: p.ownerName || profile?.name || '',
                   googleClientId: cid,
                 }));
               } else if (cid !== prefs.googleClientId) {
-                setPrefs((p) => ({ ...p, googleClientId: cid }));
+                updateSecurityPrefs({ googleClientId: cid });
               }
 
               triggerHaptic([10, 20, 10]);
@@ -2905,7 +3241,19 @@ function PulseAudioCore() {
         showToast(err?.message || 'Could not start Google Sign-In');
       }
     },
-    [prefs.googleClientId, prefs.ownerEmail, prefs.ownerName, driveAuthBusy, triggerHaptic, logSecurityEvent, showToast, syncGoogleDriveLibrary]
+    [
+      prefs.googleClientId,
+      prefs.ownerEmail,
+      prefs.ownerName,
+      isOwnerBound,
+      locked,
+      driveAuthBusy,
+      triggerHaptic,
+      updateSecurityPrefs,
+      logSecurityEvent,
+      showToast,
+      syncGoogleDriveLibrary,
+    ]
   );
 
   const handleCacheDriveTrackOffline = useCallback(
@@ -2928,7 +3276,7 @@ function PulseAudioCore() {
         };
         const { coverUrl, ...storable } = updatedMeta;
         await vaultPutTrack(storable, blob);
-        memoryBlobsRef.current[track.id] = blob;
+        cacheBlobLru(track.id, blob);
         setVaultBytes((b) => b + blob.size);
         setTracks((prev) => prev.map((t) => (t.id === track.id ? updatedMeta : t)));
         logSecurityEvent('OFFLINE_CACHE', `Cached Drive track locally: ${track.title}`);
@@ -2939,7 +3287,7 @@ function PulseAudioCore() {
         setCachingDriveId(null);
       }
     },
-    [cachingDriveId, logSecurityEvent, showToast]
+    [cachingDriveId, cacheBlobLru, logSecurityEvent, showToast]
   );
 
   const handlePanicRevokeAndLock = useCallback(async () => {
@@ -3051,7 +3399,7 @@ function PulseAudioCore() {
       }
       const vaulted = await vaultGetBlob(track.id);
       if (vaulted) {
-        memoryBlobsRef.current[track.id] = vaulted;
+        cacheBlobLru(track.id, vaulted);
         return vaulted;
       }
       if (track.source === 'cloud' && track.driveId) {
@@ -3061,12 +3409,12 @@ function PulseAudioCore() {
           return null;
         }
         const blob = await fetchDriveMediaBlob(tok.token, track.driveId);
-        memoryBlobsRef.current[track.id] = blob;
+        cacheBlobLru(track.id, blob);
         return blob;
       }
       return null;
     },
-    [showToast]
+    [cacheBlobLru, showToast]
   );
 
   const playTrackById = useCallback(
@@ -3303,7 +3651,7 @@ function PulseAudioCore() {
           };
 
           await vaultPutTrack(meta, file);
-          memoryBlobsRef.current[id] = file;
+          cacheBlobLru(id, file);
           newTracks.push({ ...meta, coverUrl });
           addedCount++;
           addedBytes += file.size || 0;
@@ -3320,7 +3668,7 @@ function PulseAudioCore() {
       }
       setIsAnalyzing(false);
     },
-    [prefs.autoId3, prefs.autoLrclib, showToast]
+    [prefs.autoId3, prefs.autoLrclib, cacheBlobLru, showToast]
   );
 
   const handleScanUnanalyzed = useCallback(async () => {
@@ -3356,8 +3704,15 @@ function PulseAudioCore() {
         return;
       }
       setDeleteConfirmId(null);
+      // Fix 5: Immediately stop & clear active deck if deleting the currently playing track
+      if (track.id === currentTrackId) {
+        engineRef.current?.stopAndClear();
+        setIsPlaying(false);
+        setCurrentTime(0);
+      }
       await vaultDeleteTrack(track.id);
       delete memoryBlobsRef.current[track.id];
+      memoryBlobOrderRef.current = memoryBlobOrderRef.current.filter((id) => id !== track.id);
       if (coverUrlsRef.current[track.id]) {
         URL.revokeObjectURL(coverUrlsRef.current[track.id]);
         delete coverUrlsRef.current[track.id];
@@ -3367,21 +3722,51 @@ function PulseAudioCore() {
       setQueueIds((prev) => prev.filter((id) => id !== track.id));
       showToast(`Removed "${track.title}" from Vault`);
     },
-    [deleteConfirmId, showToast]
+    [deleteConfirmId, currentTrackId, showToast]
   );
 
   const applyMasterRigPreset = useCallback(
     (preset) => {
       triggerHaptic(12);
       if (preset === 'flagship') {
-        setPrefs((p) => ({ ...p, pureOled: true, auraIntensity: 0.78, spectrumFps: 60, haptics: true, powerTier: 'full' }));
-        showToast('Master Rig · Flagship 144Hz');
+        setPrefs((p) => ({
+          ...p,
+          rigPreset: 'flagship',
+          pureOled: true,
+          auraIntensity: 0.78,
+          spectrumFps: 60,
+          haptics: true,
+          crossfadeSec: 2.5,
+          autoLevel: true,
+          powerTier: 'full',
+        }));
+        showToast('Flagship · 60 FPS, 78% Aura, Full DSP, Haptics ON');
       } else if (preset === 'balanced') {
-        setPrefs((p) => ({ ...p, pureOled: true, auraIntensity: 0.45, spectrumFps: 30, haptics: true, powerTier: 'auto' }));
-        showToast('Master Rig · Balanced Eco');
+        setPrefs((p) => ({
+          ...p,
+          rigPreset: 'balanced',
+          pureOled: true,
+          auraIntensity: 0.42,
+          spectrumFps: 30,
+          haptics: true,
+          crossfadeSec: 1.5,
+          autoLevel: true,
+          powerTier: 'auto',
+        }));
+        showToast('Balanced · 30 FPS, 42% Aura, Auto Power');
       } else {
-        setPrefs((p) => ({ ...p, pureOled: true, auraIntensity: 0, spectrumFps: 30, haptics: false, powerTier: 'saver' }));
-        showToast('Master Rig · Pure Minimal');
+        setPrefs((p) => ({
+          ...p,
+          rigPreset: 'minimal',
+          pureOled: true,
+          auraIntensity: 0,
+          spectrumFps: 30,
+          haptics: false,
+          crossfadeSec: 0,
+          autoLevel: false,
+          powerTier: 'saver',
+        }));
+        showToast('Minimal · Zero Aura, No Crossfade, Ultra Saver');
       }
     },
     [triggerHaptic, showToast]
@@ -3400,8 +3785,8 @@ function PulseAudioCore() {
       biometricCredId,
       ...safePrefs
     } = prefs;
-    return JSON.stringify({ version: 2, prefs: safePrefs, dsp, pinnedFxMap }, null, 2);
-  }, [prefs, dsp, pinnedFxMap]);
+    return JSON.stringify({ version: 2, prefs: safePrefs, dsp, pinnedFxMap, customPresets, playlists }, null, 2);
+  }, [prefs, dsp, pinnedFxMap, customPresets, playlists]);
 
   const handleExportConfig = useCallback(() => {
     try {
@@ -3433,10 +3818,17 @@ function PulseAudioCore() {
       try {
         const text = await file.text();
         const parsed = JSON.parse(text);
-        if (parsed?.prefs) setPrefs((p) => ({ ...p, ...parsed.prefs }));
+        if (parsed?.prefs && typeof parsed.prefs === 'object') {
+          // Fix 1: Strip all security, identity & OAuth fields so imported JSON cannot bypass lock
+          const sanitized = { ...parsed.prefs };
+          SECURITY_PREF_KEYS.forEach((k) => delete sanitized[k]);
+          setPrefs((p) => ({ ...p, ...sanitized }));
+        }
         if (parsed?.dsp) setDsp((d) => ({ ...d, ...parsed.dsp }));
         if (parsed?.pinnedFxMap) setPinnedFxMap(parsed.pinnedFxMap);
-        showToast('Imported Rig Configuration');
+        if (Array.isArray(parsed?.customPresets)) setCustomPresets(parsed.customPresets);
+        if (Array.isArray(parsed?.playlists)) setPlaylists(parsed.playlists);
+        showToast('Imported Safe Rig Configuration');
       } catch {
         showToast('Invalid JSON config file');
       }
@@ -3530,21 +3922,28 @@ function PulseAudioCore() {
   const applyVibeMode = useCallback(
     (vibeId) => {
       triggerHaptic(12);
+      const custom = customPresets.find((c) => c.id === vibeId);
+      if (custom) {
+        setDsp({ ...DEFAULT_DSP, ...custom.dsp, vibe: custom.id });
+        showToast(`Preset · ${custom.label}`);
+        return;
+      }
       if (vibeId === 'studio') {
         setDsp({ ...DEFAULT_DSP, vibe: 'studio' });
-        showToast('Vibe · Studio Reference');
+        showToast('Preset · Studio Reference');
       } else if (vibeId === 'twoAm') {
         setDsp({
           ...DEFAULT_DSP,
           vibe: 'twoAm',
           eq: [...EQ_PRESETS.midnight.values],
+          reverbEnabled: true,
           slowedReverb: true,
           tapeSpeed: 0.86,
           reverbWet: 0.48,
           rainGain: 0.35,
           vinylGain: 0.28,
         });
-        showToast('Vibe · 2 AM Slowed Hall');
+        showToast('Preset · 2 AM Slowed Hall');
       } else if (vibeId === 'beast') {
         setDsp({
           ...DEFAULT_DSP,
@@ -3553,7 +3952,7 @@ function PulseAudioCore() {
           subExciter: true,
           subDrive: 0.68,
         });
-        showToast('Vibe · Beast Sub-Punch');
+        showToast('Preset · Beast Sub-Punch');
       } else if (vibeId === 'focus') {
         setDsp({
           ...DEFAULT_DSP,
@@ -3562,34 +3961,49 @@ function PulseAudioCore() {
           brownGain: 0.32,
           gammaGain: 0.42,
         });
-        showToast('Vibe · Deep Focus + 40Hz');
+        showToast('Preset · Deep Focus + 40Hz');
       }
     },
-    [triggerHaptic, showToast]
+    [customPresets, triggerHaptic, showToast]
   );
+
+  const handleSaveCustomPreset = useCallback(() => {
+    const clean = presetNameDraft.trim();
+    if (!clean) {
+      showToast('Enter a preset name');
+      return;
+    }
+    const id = `custom-${Date.now()}`;
+    const nextPreset = { id, label: clean.slice(0, 18), dsp: { ...dsp, vibe: id } };
+    setCustomPresets((prev) => [nextPreset, ...prev.slice(0, 7)]);
+    setDsp((d) => ({ ...d, vibe: id }));
+    setPresetNameDraft('');
+    setShowPresetCreator(false);
+    triggerHaptic(12);
+    showToast(`Saved Custom Preset · ${nextPreset.label}`);
+  }, [presetNameDraft, dsp, triggerHaptic, showToast]);
 
   const togglePinFxToTrack = useCallback(() => {
     if (!currentTrack) return;
-    triggerHaptic(14);
+    triggerHaptic(10);
     setPinnedFxMap((prev) => {
       const next = { ...prev };
       if (next[currentTrack.id]) {
         delete next[currentTrack.id];
-        showToast(`Unpinned FX from ${currentTrack.title}`);
+        showToast(`Removed saved FX from ${currentTrack.title}`);
       } else {
         next[currentTrack.id] = { ...dsp };
-        showToast(`Pinned Mastering FX to ${currentTrack.title}`);
+        showToast(`Saved FX to ${currentTrack.title}`);
       }
       return next;
     });
   }, [currentTrack, dsp, triggerHaptic, showToast]);
 
-  // ---------------- ZERO-TRUST PRIVATE ACCESS GATE (SIGN IN & STEALTH OWNER FORTRESS) ----------------
+  // ---------------- SOVEREIGN ACCESS GATE (STEALTH OWNER PORTAL & PBKDF2-150K) ----------------
   if (locked) {
     const triggerFailedAttempt = async (reason = 'Invalid credentials') => {
       const nextFails = failedPinCount + 1;
       setFailedPinCount(nextFails);
-      triggerHaptic([30, 40, 30]);
 
       if (nextFails >= 10 && prefs.scorchedEarth) {
         driveTokenRef.current = null;
@@ -4134,15 +4548,28 @@ function PulseAudioCore() {
           from { opacity: 0; transform: scale(0.92); }
           to { opacity: 1; transform: scale(1); }
         }
+        @keyframes pulseBreathe {
+          0%, 100% { transform: scale(1); opacity: 0.72; }
+          50% { transform: scale(1.045); opacity: 1; }
+        }
         .pulse-card {
-          background: rgba(255, 255, 255, 0.035);
+          background: linear-gradient(165deg, rgba(255, 255, 255, 0.048) 0%, rgba(255, 255, 255, 0.014) 100%);
           border: 1px solid rgba(255, 255, 255, 0.085);
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 12px 34px rgba(0, 0, 0, 0.45);
+          backdrop-filter: blur(22px);
         }
         .pulse-btn-active {
-          background: rgba(var(--accent-rgb), 0.18);
-          border: 1px solid var(--accent);
+          background: linear-gradient(160deg, rgba(var(--accent-rgb), 0.24) 0%, rgba(var(--accent-rgb), 0.1) 100%);
+          border: 1px solid rgba(var(--accent-rgb), 0.72);
           color: var(--accent-soft);
-          box-shadow: 0 0 18px rgba(var(--accent-rgb), 0.22);
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 22px rgba(var(--accent-rgb), 0.22);
+        }
+        .pulse-lyrics-mask {
+          -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%);
+          mask-image: linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%);
+        }
+        .pulse-halo-breathe {
+          animation: pulseBreathe 3.8s ease-in-out infinite;
         }
         .pulse-vinyl-spin {
           animation: pulseSpin ${vinylDuration} linear infinite;
@@ -4171,32 +4598,47 @@ function PulseAudioCore() {
           className="fixed inset-0 pointer-events-none transition-all duration-700 z-0"
           style={{
             opacity: prefs.auraIntensity,
-            background: `radial-gradient(circle at 50% 18%, rgba(${theme.rgb}, 0.24) 0%, rgba(${theme.rgb}, 0.06) 42%, transparent 72%)`,
+            background:
+              prefs.purpleShade === 'custom' && !prefs.lyricReactive
+                ? `radial-gradient(circle at 32% 16%, rgba(${theme.rgb}, 0.24) 0%, transparent 52%), radial-gradient(circle at 72% 24%, rgba(${hexToRgbStr(prefs.customSecondaryHex)}, 0.16) 0%, transparent 58%)`
+                : `radial-gradient(circle at 50% 18%, rgba(${theme.rgb}, 0.24) 0%, rgba(${theme.rgb}, 0.06) 42%, transparent 72%)`,
           }}
         />
       )}
 
-      {/* ---------------- TOP UTILITY BAR ---------------- */}
-      <header className="sticky top-0 z-30 backdrop-blur-xl bg-black/75 border-b border-white/[0.07] px-3 sm:px-6 h-14 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <PulseLogoMark accent={activeAccent} size={32} />
+      {/* ---------------- TOP UTILITY BAR (LUXURY MINIMALIST · CLICKABLE LOGO · SINGLE SETTINGS) ---------------- */}
+      <header className="sticky top-0 z-30 backdrop-blur-2xl bg-black/75 border-b border-white/[0.06] px-3.5 sm:px-6 h-14 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic(8);
+            setActivePage('deck');
+            setShowQueue(false);
+            setShowSettings(false);
+          }}
+          className="flex items-center gap-2.5 min-w-0 text-left active:scale-[0.98] transition cursor-pointer"
+          aria-label="Return to PULSE AUDIO Deck"
+        >
+          <PulseLogoMark accent={activeAccent} size={30} />
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold tracking-[0.18em]">
+            <div className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold tracking-[0.2em]">
               <span>PULSE</span>
               <span className="transition-colors duration-500" style={{ color: activeAccent }}>
                 AUDIO
               </span>
             </div>
             <div className="text-[9px] font-mono text-white/45 truncate">
-              {DEVICE_PROFILES[prefs.deviceProfile]?.label || 'USB-C IEM'} ·{' '}
-              {(engineRef.current.sampleRate / 1000).toFixed(1)}kHz ·{' '}
-              <span style={{ color: theme.soft }}>{theme.label}</span>
+              {showOwnerInfo
+                ? `${DEVICE_PROFILES[prefs.deviceProfile]?.label || 'USB-C IEM'} · ${(engineRef.current.sampleRate / 1000).toFixed(1)}kHz · ${theme.label}`
+                : cloudSession
+                ? `Drive Connected · ${theme.label}`
+                : theme.label}
             </div>
           </div>
-        </div>
+        </button>
 
         {/* Desktop Center 3-Page Navigation */}
-        <nav className="hidden md:flex items-center gap-1 p-1 rounded-2xl bg-white/[0.04] border border-white/10">
+        <nav className="hidden md:flex items-center gap-1 p-1 rounded-2xl bg-white/[0.03] border border-white/[0.07]">
           {[
             { id: 'deck', label: 'Deck', icon: Disc },
             { id: 'library', label: 'Library', icon: Music },
@@ -4223,38 +4665,23 @@ function PulseAudioCore() {
           })}
         </nav>
 
-        {/* Top-Right Utility Controls */}
+        {/* Top-Right Utility Controls (Clean, Single Settings Shortcut) */}
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => {
-              triggerHaptic(8);
-              setSettingsSection('storage');
-              setShowSettings(true);
-            }}
-            className={`h-9 px-2.5 rounded-xl flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.1em] transition cursor-pointer ${
-              cloudSession ? 'pulse-btn-active' : 'pulse-card text-white/70 hover:text-white'
-            }`}
-            aria-label="Security and Cloud Status"
-          >
-            {cloudSession ? <CloudMark className="w-3.5 h-3.5" /> : <Shield className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">{cloudSession ? 'Drive Live' : 'Vault'}</span>
-          </button>
-          <button
-            type="button"
             onClick={() => setShowCmd(true)}
-            className="w-9 h-9 rounded-xl pulse-card flex items-center justify-center text-white/70 hover:text-white active:scale-95 transition cursor-pointer"
-            aria-label="Command Palette"
+            className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl pulse-card flex items-center justify-center text-white/65 hover:text-white active:scale-95 transition cursor-pointer"
+            aria-label="Search & Jump"
           >
-            <Command className="w-4 h-4" />
+            <Command className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           </button>
           <button
             type="button"
             onClick={() => setZenMode(true)}
-            className="w-9 h-9 rounded-xl pulse-card flex items-center justify-center text-white/70 hover:text-white active:scale-95 transition cursor-pointer"
+            className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl pulse-card flex items-center justify-center text-white/65 hover:text-white active:scale-95 transition cursor-pointer"
             aria-label="Zen Mode"
           >
-            <Maximize2 className="w-4 h-4" />
+            <Maximize2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           </button>
           <button
             type="button"
@@ -4262,10 +4689,16 @@ function PulseAudioCore() {
               triggerHaptic(10);
               setShowSettings(true);
             }}
-            className="w-9 h-9 rounded-xl pulse-card flex items-center justify-center text-white/75 hover:text-white active:scale-95 transition cursor-pointer"
-            aria-label="Settings Vault"
+            className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl pulse-card flex items-center justify-center text-white/75 hover:text-white active:scale-95 transition cursor-pointer relative"
+            aria-label="Settings"
           >
-            <Settings className="w-4 h-4" />
+            <Settings className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            {cloudSession && (
+              <span
+                className="w-1.5 h-1.5 rounded-full absolute top-1.5 right-1.5"
+                style={{ backgroundColor: activeAccent, boxShadow: `0 0 6px ${activeAccent}` }}
+              />
+            )}
           </button>
         </div>
       </header>
@@ -4318,11 +4751,21 @@ function PulseAudioCore() {
                   className="relative w-[264px] h-[264px] sm:w-[300px] sm:h-[300px] flex items-center justify-center my-1 touch-pan-y select-none"
                 >
                   <div
-                    className="absolute inset-0 rounded-full transition-all duration-700 pointer-events-none"
+                    className={`absolute inset-0 rounded-full transition-all duration-700 pointer-events-none ${
+                      isPlaying && effectivePowerTier !== 'saver' ? 'pulse-halo-breathe' : ''
+                    }`}
                     style={{
                       boxShadow: isPlaying
-                        ? `0 0 60px rgba(${theme.rgb}, 0.34), inset 0 0 28px rgba(${theme.rgb}, 0.16)`
-                        : `0 0 26px rgba(${theme.rgb}, 0.14)`,
+                        ? `0 0 70px rgba(${theme.rgb}, 0.38), inset 0 0 32px rgba(${theme.rgb}, 0.18)`
+                        : `0 0 28px rgba(${theme.rgb}, 0.16)`,
+                    }}
+                  />
+                  {/* Machined Hairline Outer Bezel Ring */}
+                  <div
+                    className="absolute inset-1 rounded-full border pointer-events-none"
+                    style={{
+                      borderColor: `rgba(${theme.rgb}, 0.22)`,
+                      boxShadow: 'inset 0 1px 1px rgba(255,255,255,0.12)',
                     }}
                   />
 
@@ -4432,26 +4875,44 @@ function PulseAudioCore() {
                 </div>
               )}
 
-              {/* VIEW C: 60 FPS Mirrored RTA Spectrum Analyzer */}
+              {/* VIEW C: Live Multi-Color 60 FPS RTA Spectrum */}
               {deckView === 'spectrum' && (
-                <div
-                  className="w-full max-w-md h-[256px] sm:h-[280px] rounded-2xl pulse-card p-3 my-1 relative overflow-hidden"
-                  style={{ borderColor: `rgba(${theme.rgb}, 0.35)` }}
-                >
-                  <div className="absolute top-3 left-3.5 text-[9px] font-mono uppercase tracking-[0.18em] text-white/45 z-10">
-                    RTA · {prefs.spectrumFps} FPS · PEAK HOLD
+                <div className="w-full max-w-md space-y-2.5 my-1">
+                  <div className="w-full h-[240px] sm:h-[272px] pulse-card rounded-2xl p-3 overflow-hidden">
+                    <SpectrumCanvas
+                      engine={engineRef.current}
+                      isPlaying={isPlaying}
+                      accent={activeAccent}
+                      secondaryAccent={prefs.customSecondaryHex}
+                      spectrumPalette={prefs.spectrumPalette || 'dual'}
+                      fpsCap={effectivePowerTier === 'eco' ? 30 : prefs.spectrumFps}
+                    />
                   </div>
-                  <SpectrumCanvas
-                    engine={engineRef.current}
-                    isPlaying={isPlaying}
-                    accent={activeAccent}
-                    fpsCap={effectivePowerTier === 'eco' ? 30 : prefs.spectrumFps}
-                  />
+                  <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                    {SPECTRUM_PALETTES.map((sp) => (
+                      <button
+                        key={sp.id}
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic(8);
+                          setPrefs((p) => ({ ...p, spectrumPalette: sp.id }));
+                          showToast(`Spectrum · ${sp.label}`);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-mono transition cursor-pointer ${
+                          (prefs.spectrumPalette || 'dual') === sp.id
+                            ? 'pulse-btn-active'
+                            : 'bg-white/[0.04] border border-white/10 text-white/55 hover:text-white'
+                        }`}
+                      >
+                        {sp.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 
-              {/* Track Title + Always-Visible Clickable Album Cover Preview */}
-              <div className="w-full max-w-md mt-4 flex items-center gap-3.5 px-1">
+              {/* Track Title + Clean Album Cover Preview + Tactile Shuffle/Repeat */}
+              <div className="w-full max-w-md mt-4 flex items-center gap-3 px-1">
                 {deckView !== 'cover' && (
                   <button
                     type="button"
@@ -4459,8 +4920,8 @@ function PulseAudioCore() {
                       triggerHaptic(8);
                       setDeckView('cover');
                     }}
-                    className="w-14 h-14 rounded-xl overflow-hidden border shrink-0 shadow-lg active:scale-95 transition cursor-pointer"
-                    style={{ borderColor: `rgba(${theme.rgb}, 0.48)` }}
+                    className="w-12 h-12 rounded-xl overflow-hidden border shrink-0 shadow-lg active:scale-95 transition cursor-pointer"
+                    style={{ borderColor: `rgba(${theme.rgb}, 0.42)` }}
                     aria-label="Open Album Cover"
                   >
                     <EditorialArtwork
@@ -4474,49 +4935,109 @@ function PulseAudioCore() {
                 )}
 
                 <div className="min-w-0 flex-1">
-                  <div className="text-[9px] font-mono uppercase tracking-[0.22em]" style={{ color: theme.soft }}>
-                    Now Mastering
-                  </div>
-                  <h1 className="text-xl sm:text-2xl font-semibold tracking-tight truncate">{currentTrack.title}</h1>
-                  <p className="text-xs font-mono text-white/55 truncate">
-                    {currentTrack.artist} · {currentTrack.bpm} BPM · {currentTrack.musicalKey}
+                  <h1 className="text-lg sm:text-2xl font-semibold tracking-tight truncate">{currentTrack.title}</h1>
+                  <p className="text-xs font-mono text-white/50 truncate mt-0.5 tabular-nums">
+                    {showOwnerInfo
+                      ? `${currentTrack.artist} · ${currentTrack.bpm} BPM · ${currentTrack.musicalKey}`
+                      : currentTrack.artist}
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={togglePinFxToTrack}
-                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition active:scale-95 cursor-pointer ${
-                    pinnedFxMap[currentTrack.id] ? 'pulse-btn-active' : 'pulse-card text-white/60 hover:text-white'
-                  }`}
-                  aria-label="Pin FX to Track"
-                >
-                  <Pin className="w-4 h-4" />
-                </button>
+                {/* Tactile Shuffle & Repeat Controls (Always Accessible on Mobile & Desktop) */}
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(8);
+                      setShuffle((v) => {
+                        showToast(!v ? 'Shuffle · ON' : 'Shuffle · OFF');
+                        return !v;
+                      });
+                    }}
+                    className={`w-8 h-8 rounded-xl flex items-center justify-center transition cursor-pointer ${
+                      shuffle ? 'pulse-btn-active' : 'pulse-card text-white/45 hover:text-white'
+                    }`}
+                    aria-label="Toggle Shuffle"
+                  >
+                    <Shuffle className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(8);
+                      setRepeatMode((m) => {
+                        const next = m === 'all' ? 'one' : m === 'one' ? 'off' : 'all';
+                        showToast(`Repeat · ${next === 'all' ? 'All' : next === 'one' ? 'Track 1' : 'Off'}`);
+                        return next;
+                      });
+                    }}
+                    className={`w-8 h-8 rounded-xl flex items-center justify-center text-[9px] font-mono transition cursor-pointer relative ${
+                      repeatMode !== 'off' ? 'pulse-btn-active' : 'pulse-card text-white/45 hover:text-white'
+                    }`}
+                    aria-label="Cycle Repeat Mode"
+                  >
+                    <Repeat className="w-3.5 h-3.5" />
+                    {repeatMode === 'one' && (
+                      <span className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-black border border-current text-[8px] flex items-center justify-center">
+                        1
+                      </span>
+                    )}
+                  </button>
+                </div>
               </div>
 
-              {/* 4 One-Tap Vibe Mode Pills */}
-              <div className="w-full max-w-md grid grid-cols-4 gap-2 mt-4">
-                {VIBE_MODES.map((v) => {
-                  const active = dsp.vibe === v.id;
-                  return (
+              {/* Customizable Sound Presets Row */}
+              <div className="w-full max-w-md mt-3.5 space-y-2">
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  {[...VIBE_MODES, ...customPresets].map((v) => {
+                    const active = dsp.vibe === v.id;
+                    return (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => applyVibeMode(v.id)}
+                        className={`px-3 py-1.5 rounded-xl text-[10px] font-mono uppercase tracking-[0.12em] shrink-0 transition active:scale-95 cursor-pointer ${
+                          active ? 'pulse-btn-active font-semibold' : 'pulse-card text-white/60 hover:text-white'
+                        }`}
+                      >
+                        {v.label}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => setShowPresetCreator((v) => !v)}
+                    className="px-2.5 py-1.5 rounded-xl pulse-card text-[10px] font-mono text-white/55 hover:text-white shrink-0 flex items-center gap-1 cursor-pointer"
+                    aria-label="Save Custom Sound Preset"
+                  >
+                    <Plus className="w-3 h-3" /> Save
+                  </button>
+                </div>
+
+                {showPresetCreator && (
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={presetNameDraft}
+                      onChange={(e) => setPresetNameDraft(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && handleSaveCustomPreset()}
+                      placeholder="Name your current sound preset..."
+                      className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none"
+                    />
                     <button
-                      key={v.id}
                       type="button"
-                      onClick={() => applyVibeMode(v.id)}
-                      className={`py-2 px-2 rounded-xl text-[11px] font-mono uppercase tracking-[0.12em] transition active:scale-95 cursor-pointer ${
-                        active ? 'pulse-btn-active font-semibold' : 'pulse-card text-white/60 hover:text-white'
-                      }`}
+                      onClick={handleSaveCustomPreset}
+                      className="px-3 py-1.5 rounded-xl pulse-btn-active text-[10px] font-mono uppercase cursor-pointer"
                     >
-                      {v.label}
+                      Save
                     </button>
-                  );
-                })}
+                  </div>
+                )}
               </div>
             </div>
 
             {/* Right Column: Swipeable Lyric-Reactive Theme Pill + Clickable Synced Lyrics */}
-            <div className="lg:col-span-5 pulse-card rounded-2xl p-4 sm:p-5 space-y-3.5">
+            <div className="lg:col-span-5 pulse-card rounded-2xl p-3.5 sm:p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <button
                   type="button"
@@ -4536,34 +5057,35 @@ function PulseAudioCore() {
                     setPrefs((p) => {
                       const next = !p.lyricReactive;
                       showToast(
-                        next ? 'Lyric-Reactive Colors · ON' : `Locked · ${PURPLE_SHADES[p.purpleShade]?.name}`
+                        next
+                          ? 'Lyric-Reactive Colors · ON'
+                          : `Locked · ${getBaseColorTheme(p.purpleShade, p.customAccentHex).name}`
                       );
                       return { ...p, lyricReactive: next };
                     });
                   }}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-mono uppercase tracking-[0.12em] border transition cursor-pointer touch-pan-y select-none"
                   style={{
-                    borderColor: prefs.lyricReactive ? activeAccent : 'rgba(255,255,255,0.14)',
-                    backgroundColor: prefs.lyricReactive ? `rgba(${theme.rgb}, 0.16)` : 'rgba(255,255,255,0.03)',
+                    borderColor: prefs.lyricReactive ? activeAccent : 'rgba(255,255,255,0.12)',
+                    backgroundColor: prefs.lyricReactive ? `rgba(${theme.rgb}, 0.14)` : 'rgba(255,255,255,0.03)',
                     color: prefs.lyricReactive ? theme.soft : 'rgba(255,255,255,0.55)',
                   }}
                 >
                   <Sparkles className="w-3 h-3" />
                   {prefs.lyricReactive
                     ? `Lyric Reactive · ${theme.label}`
-                    : `Locked · ${PURPLE_SHADES[prefs.purpleShade]?.name}`}
+                    : `Locked · ${getBaseColorTheme(prefs.purpleShade, prefs.customAccentHex).name}`}
                 </button>
                 <span className="text-[10px] font-mono text-white/40">{currentTrack.mood}</span>
               </div>
-
-              <div className="space-y-2 max-h-[280px] overflow-y-auto pr-1">
+              <div className="space-y-1.5 max-h-[260px] overflow-y-auto pr-1 py-2 pulse-lyrics-mask">
                 {(currentTrack.lyrics || []).length > 0 ? (
                   currentTrack.lyrics.map((line, i) => {
                     const active = i === activeLyricIndex;
-                    const linePal = getLineMoodPalette(line.text, prefs.purpleShade);
                     return (
                       <button
                         key={`${line.time}-${i}`}
+                        ref={active ? activeLyricRef : null}
                         type="button"
                         onClick={async () => {
                           triggerHaptic(8);
@@ -4574,30 +5096,22 @@ function PulseAudioCore() {
                           handleSeek(line.time + 0.05);
                           setCurrentTime(line.time + 0.05);
                         }}
-                        className={`w-full text-left transition-all duration-300 cursor-pointer rounded-xl px-2.5 py-2 flex items-center gap-2.5 ${
+                        className={`w-full text-left transition-all duration-500 cursor-pointer rounded-xl px-3.5 py-2.5 ${
                           active
-                            ? 'text-white text-sm sm:text-base font-medium'
-                            : 'text-white/45 text-xs sm:text-sm hover:text-white/75'
+                            ? 'text-white text-sm sm:text-base font-medium tracking-tight'
+                            : 'text-white/38 text-xs sm:text-sm hover:text-white/75'
                         }`}
                         style={
                           active
                             ? {
-                                backgroundColor: `rgba(${theme.rgb}, 0.16)`,
+                                background: `linear-gradient(90deg, rgba(${theme.rgb}, 0.18) 0%, rgba(${theme.rgb}, 0.04) 100%)`,
                                 borderLeft: `2px solid ${activeAccent}`,
-                                textShadow: `0 0 18px rgba(${theme.rgb}, 0.5)`,
+                                textShadow: `0 0 22px rgba(${theme.rgb}, 0.55)`,
                               }
                             : undefined
                         }
                       >
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{
-                            backgroundColor: linePal.accent,
-                            opacity: active ? 1 : 0.5,
-                            boxShadow: active ? `0 0 8px ${linePal.accent}` : 'none',
-                          }}
-                        />
-                        <span className="flex-1">{line.text}</span>
+                        <span>{line.text}</span>
                       </button>
                     );
                   })
@@ -4817,18 +5331,52 @@ function PulseAudioCore() {
                         <div className="text-sm font-semibold truncate">{pl.name}</div>
                         <div className="text-[11px] font-mono text-white/50">{pl.trackIds.length} tracks</div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!pl.trackIds.length) return;
-                          setQueueIds(pl.trackIds);
-                          playTrackById(pl.trackIds[0], true);
-                          showToast(`Playing ${pl.name}`);
-                        }}
-                        className="px-3.5 py-2 rounded-xl pulse-btn-active text-xs font-mono uppercase cursor-pointer"
-                      >
-                        Play All
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {currentTrack && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPlaylists((prev) =>
+                                prev.map((x) =>
+                                  x.id === pl.id && !x.trackIds.includes(currentTrack.id)
+                                    ? { ...x, trackIds: [...x.trackIds, currentTrack.id] }
+                                    : x
+                                )
+                              );
+                              showToast(`Added "${currentTrack.title}" to ${pl.name}`);
+                            }}
+                            className="px-2.5 py-2 rounded-xl bg-white/[0.06] text-[10px] font-mono text-white/75 hover:text-white cursor-pointer"
+                          >
+                            + Current
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!pl.trackIds.length) {
+                              showToast('Playlist is empty');
+                              return;
+                            }
+                            setQueueIds(pl.trackIds);
+                            playTrackById(pl.trackIds[0], true);
+                            showToast(`Playing ${pl.name}`);
+                          }}
+                          className="px-3.5 py-2 rounded-xl pulse-btn-active text-xs font-mono uppercase cursor-pointer"
+                        >
+                          Play
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPlaylists((prev) => prev.filter((x) => x.id !== pl.id));
+                            showToast(`Deleted "${pl.name}"`);
+                          }}
+                          className="w-8 h-8 rounded-xl bg-white/[0.05] flex items-center justify-center text-white/45 hover:text-red-300 cursor-pointer"
+                          aria-label={`Delete ${pl.name}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -4840,11 +5388,12 @@ function PulseAudioCore() {
                   return (
                     <div
                       key={t.id}
-                      className={`rounded-2xl p-3 flex items-center gap-3 transition border ${
+                      className={`rounded-2xl p-3 flex flex-col gap-2 transition border ${
                         active ? 'bg-white/[0.07]' : 'pulse-card hover:bg-white/[0.05]'
                       }`}
                       style={active ? { borderColor: activeAccent } : undefined}
                     >
+                      <div className="flex items-center gap-3">
                       <button
                         type="button"
                         onClick={() => playTrackById(t.id, true)}
@@ -4906,6 +5455,20 @@ function PulseAudioCore() {
                         )}
                         <button
                           type="button"
+                          onClick={() =>
+                            setPlaylistPickerTrackId((cur) => (cur === t.id ? null : t.id))
+                          }
+                          className={`w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer ${
+                            playlistPickerTrackId === t.id
+                              ? 'pulse-btn-active'
+                              : 'bg-white/[0.05] text-white/65 hover:text-white'
+                          }`}
+                          aria-label="Add to Playlist"
+                        >
+                          <ListMusic className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => {
                             if (!queueIds.includes(t.id)) {
                               setQueueIds((prev) => [...prev, t.id]);
@@ -4933,6 +5496,47 @@ function PulseAudioCore() {
                           </button>
                         )}
                       </div>
+                      </div>
+
+                      {playlistPickerTrackId === t.id && (
+                        <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[9px] font-mono uppercase text-white/45 mr-1">Add to:</span>
+                          {playlists.length === 0 ? (
+                            <span className="text-[10px] font-mono text-white/40">Create a playlist first</span>
+                          ) : (
+                            playlists.map((pl) => {
+                              const already = pl.trackIds.includes(t.id);
+                              return (
+                                <button
+                                  key={pl.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setPlaylists((prev) =>
+                                      prev.map((x) =>
+                                        x.id === pl.id
+                                          ? {
+                                              ...x,
+                                              trackIds: already
+                                                ? x.trackIds.filter((id) => id !== t.id)
+                                                : [...x.trackIds, t.id],
+                                            }
+                                          : x
+                                      )
+                                    );
+                                    showToast(already ? `Removed from ${pl.name}` : `Added to ${pl.name}`);
+                                  }}
+                                  className={`px-2 py-0.5 rounded-lg text-[10px] font-mono cursor-pointer ${
+                                    already ? 'pulse-btn-active' : 'bg-white/[0.05] text-white/70'
+                                  }`}
+                                >
+                                  {already ? '✓ ' : '+ '}
+                                  {pl.name}
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -4975,10 +5579,14 @@ function PulseAudioCore() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap gap-1.5">
                   {[
-                    { key: 'subExciter', label: '55Hz Sub' },
-                    { key: 'slowedReverb', label: 'Slowed + Hall' },
+                    { key: 'subExciter', label: 'Sub Bass' },
+                    { key: 'reverbEnabled', label: 'Hall Reverb' },
+                    { key: 'echoEnabled', label: 'Echo' },
+                    { key: 'slowedReverb', label: 'Slowed Tape' },
+                    { key: 'lofiEnabled', label: 'Lo-Fi' },
+                    { key: 'chorusEnabled', label: 'Chorus' },
                     { key: 'spatial8d', label: '8D Orbit' },
-                    { key: 'vocalStripper', label: 'Vocal Strip' },
+                    { key: 'vocalStripper', label: 'Karaoke' },
                   ].map((chip) => {
                     const on = Boolean(dsp[chip.key]);
                     return (
@@ -4989,8 +5597,8 @@ function PulseAudioCore() {
                           triggerHaptic(10);
                           setDsp((d) => ({ ...d, [chip.key]: !d[chip.key] }));
                         }}
-                        className={`px-2.5 py-1.5 rounded-xl text-[10px] font-mono uppercase tracking-[0.1em] flex items-center gap-1.5 transition cursor-pointer ${
-                          on ? 'pulse-btn-active font-semibold' : 'bg-white/[0.04] border border-white/10 text-white/55'
+                        className={`px-2.5 py-1 rounded-xl text-[10px] font-mono uppercase tracking-[0.08em] flex items-center gap-1.5 transition cursor-pointer ${
+                          on ? 'pulse-btn-active font-semibold' : 'bg-white/[0.03] border border-white/10 text-white/55'
                         }`}
                       >
                         <span
@@ -5002,25 +5610,114 @@ function PulseAudioCore() {
                     );
                   })}
                 </div>
-                <button
-                  type="button"
-                  onClick={togglePinFxToTrack}
-                  className={`px-3 py-1.5 rounded-xl text-[10px] font-mono uppercase tracking-[0.12em] flex items-center gap-1.5 cursor-pointer ${
-                    currentTrack && pinnedFxMap[currentTrack.id]
-                      ? 'pulse-btn-active'
-                      : 'bg-white/[0.05] border border-white/10 text-white/70'
-                  }`}
-                >
-                  <Pin className="w-3 h-3" />
-                  {currentTrack && pinnedFxMap[currentTrack.id] ? 'Pinned' : 'Pin FX'}
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(10);
+                      setDsp({ ...DEFAULT_DSP });
+                      showToast('All Studio FX Reset to Flat Reference');
+                    }}
+                    className="px-2.5 py-1 rounded-xl bg-white/[0.04] border border-white/10 text-[10px] font-mono uppercase tracking-[0.1em] text-white/60 hover:text-white flex items-center gap-1 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" /> Reset FX
+                  </button>
+                  <button
+                    type="button"
+                    onClick={togglePinFxToTrack}
+                    className={`px-2.5 py-1 rounded-xl text-[10px] font-mono uppercase tracking-[0.1em] flex items-center gap-1.5 cursor-pointer ${
+                      currentTrack && pinnedFxMap[currentTrack.id]
+                        ? 'pulse-btn-active'
+                        : 'bg-white/[0.04] border border-white/10 text-white/65'
+                    }`}
+                  >
+                    <Pin className="w-3 h-3" />
+                    {currentTrack && pinnedFxMap[currentTrack.id] ? 'Saved to Song' : 'Save FX to Song'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Predefined Studio Effect & Custom Presets Strip */}
+              <div className="space-y-1.5 pt-1 border-t border-white/[0.06]">
+                <div className="flex items-center justify-between text-[9px] font-mono uppercase tracking-[0.16em] text-white/40">
+                  <span>Quick Effect Presets & Custom</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowPresetCreator((v) => !v)}
+                    className="text-white/65 hover:text-white cursor-pointer"
+                  >
+                    + Save Current
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  {STUDIO_FX_PRESETS.map((fxp) => (
+                    <button
+                      key={fxp.id}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic(10);
+                        setDsp((d) => ({ ...DEFAULT_DSP, eq: d.eq, ...fxp.patch, vibe: fxp.id }));
+                        showToast(`Applied · ${fxp.label}`);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-mono shrink-0 transition cursor-pointer ${
+                        dsp.vibe === fxp.id ? 'pulse-btn-active' : 'bg-white/[0.04] border border-white/10 text-white/65'
+                      }`}
+                    >
+                      {fxp.label}
+                    </button>
+                  ))}
+                  {customPresets.map((cp) => (
+                    <div key={cp.id} className="inline-flex items-center rounded-lg bg-white/[0.05] border border-white/10 shrink-0 overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => applyVibeMode(cp.id)}
+                        className={`px-2.5 py-1 text-[10px] font-mono cursor-pointer ${
+                          dsp.vibe === cp.id ? 'text-white font-semibold' : 'text-white/75'
+                        }`}
+                        style={dsp.vibe === cp.id ? { color: theme.soft } : undefined}
+                      >
+                        ★ {cp.label}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomPresets((prev) => prev.filter((x) => x.id !== cp.id));
+                          showToast(`Deleted preset "${cp.label}"`);
+                        }}
+                        className="px-1.5 py-1 text-white/40 hover:text-red-300 cursor-pointer"
+                        aria-label={`Delete ${cp.label}`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                {showPresetCreator && (
+                  <div className="flex gap-1.5 pt-1">
+                    <input
+                      type="text"
+                      value={presetNameDraft}
+                      onChange={(e) => setPresetNameDraft(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && handleSaveCustomPreset()}
+                      placeholder="Custom preset name (e.g. Late Drive)..."
+                      className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveCustomPreset}
+                      className="px-3 py-1.5 rounded-xl pulse-btn-active text-[10px] font-mono uppercase cursor-pointer"
+                    >
+                      Save
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-black/50 border border-white/10">
                 {[
-                  { id: 'eq', label: 'EQ & Tone' },
-                  { id: 'fx', label: 'FX & Spatial' },
-                  { id: 'ambience', label: 'Ambience & Loop' },
+                  { id: 'eq', label: 'EQ & Bass' },
+                  { id: 'fx', label: 'Reverb & Echo' },
+                  { id: 'ambience', label: 'Weather & Loop' },
                 ].map((t) => (
                   <button
                     key={t.id}
@@ -5137,8 +5834,29 @@ function PulseAudioCore() {
                 <div className="pulse-card rounded-2xl p-4 space-y-3.5">
                   <div className="flex items-center justify-between">
                     <div>
-                      <div className="text-xs font-semibold">Slowed + Warm Hall Reverb</div>
-                      <div className="text-[10px] font-mono text-white/45">True tape pitch-drop + stereo hall IR</div>
+                      <div className="text-xs font-semibold">Warm Hall Reverb</div>
+                      <div className="text-[10px] font-mono text-white/45">Lush stereo concert hall space</div>
+                    </div>
+                    <HardwareToggle
+                      checked={Boolean(dsp.reverbEnabled || dsp.slowedReverb)}
+                      onChange={(v) => setDsp((d) => ({ ...d, reverbEnabled: v, slowedReverb: v ? d.slowedReverb : false }))}
+                      accent={activeAccent}
+                    />
+                  </div>
+                  <TactileSlider
+                    label="Reverb Wet Mix"
+                    value={dsp.reverbWet}
+                    min={0}
+                    max={0.85}
+                    step={0.02}
+                    accent={activeAccent}
+                    displayValue={`${Math.round(dsp.reverbWet * 100)}%`}
+                    onChange={(v) => setDsp((d) => ({ ...d, reverbWet: v }))}
+                  />
+                  <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                    <div>
+                      <div className="text-xs font-semibold">Slowed Tape Speed</div>
+                      <div className="text-[10px] font-mono text-white/45">Analog pitch-drop slowdown</div>
                     </div>
                     <HardwareToggle
                       checked={dsp.slowedReverb}
@@ -5156,47 +5874,103 @@ function PulseAudioCore() {
                     displayValue={`${dsp.tapeSpeed.toFixed(2)}x`}
                     onChange={(v) => setDsp((d) => ({ ...d, tapeSpeed: v }))}
                   />
+                </div>
+
+                <div className="pulse-card rounded-2xl p-4 space-y-3.5">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-xs font-semibold">Studio Echo / Delay</div>
+                      <div className="text-[10px] font-mono text-white/45">Warm filtered stereo feedback echo</div>
+                    </div>
+                    <HardwareToggle
+                      checked={Boolean(dsp.echoEnabled)}
+                      onChange={(v) => setDsp((d) => ({ ...d, echoEnabled: v }))}
+                      accent={activeAccent}
+                    />
+                  </div>
                   <TactileSlider
-                    label="Hall Reverb Wet"
-                    value={dsp.reverbWet}
-                    min={0}
-                    max={0.85}
+                    label="Echo Delay Time"
+                    value={dsp.echoTime ?? 0.32}
+                    min={0.1}
+                    max={0.8}
                     step={0.02}
                     accent={activeAccent}
-                    displayValue={`${Math.round(dsp.reverbWet * 100)}%`}
-                    onChange={(v) => setDsp((d) => ({ ...d, reverbWet: v }))}
+                    displayValue={`${Math.round((dsp.echoTime ?? 0.32) * 1000)} ms`}
+                    onChange={(v) => setDsp((d) => ({ ...d, echoTime: v }))}
+                  />
+                  <TactileSlider
+                    label="Echo Repeats (Feedback)"
+                    value={dsp.echoFeedback ?? 0.38}
+                    min={0.05}
+                    max={0.72}
+                    step={0.02}
+                    accent={activeAccent}
+                    displayValue={`${Math.round((dsp.echoFeedback ?? 0.38) * 100)}%`}
+                    onChange={(v) => setDsp((d) => ({ ...d, echoFeedback: v }))}
+                  />
+                  <TactileSlider
+                    label="Echo Mix"
+                    value={dsp.echoWet ?? 0.36}
+                    min={0}
+                    max={0.75}
+                    step={0.02}
+                    accent={activeAccent}
+                    displayValue={`${Math.round((dsp.echoWet ?? 0.36) * 100)}%`}
+                    onChange={(v) => setDsp((d) => ({ ...d, echoWet: v }))}
                   />
                 </div>
 
-                <div className="space-y-3">
-                  <div className="pulse-card rounded-2xl p-4 space-y-3.5">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <div className="text-xs font-semibold">8D Spatial Orbit + Pinna Filter</div>
-                        <div className="text-[10px] font-mono text-white/45">Audio-thread LFO pan & depth sweep</div>
-                      </div>
-                      <HardwareToggle
-                        checked={dsp.spatial8d}
-                        onChange={(v) => setDsp((d) => ({ ...d, spatial8d: v }))}
-                        accent={activeAccent}
-                      />
+                <div className="pulse-card rounded-2xl p-4 space-y-3.5">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-xs font-semibold">8D Spatial Orbit</div>
+                      <div className="text-[10px] font-mono text-white/45">360° moving surround pan</div>
                     </div>
-                    <TactileSlider
-                      label="Orbit Speed"
-                      value={dsp.spatialSpeed}
-                      min={0.08}
-                      max={0.5}
-                      step={0.01}
+                    <HardwareToggle
+                      checked={dsp.spatial8d}
+                      onChange={(v) => setDsp((d) => ({ ...d, spatial8d: v }))}
                       accent={activeAccent}
-                      displayValue={`${dsp.spatialSpeed.toFixed(2)} Hz`}
-                      onChange={(v) => setDsp((d) => ({ ...d, spatialSpeed: v }))}
                     />
                   </div>
+                  <TactileSlider
+                    label="Orbit Speed"
+                    value={dsp.spatialSpeed}
+                    min={0.08}
+                    max={0.5}
+                    step={0.01}
+                    accent={activeAccent}
+                    displayValue={`${dsp.spatialSpeed.toFixed(2)} Hz`}
+                    onChange={(v) => setDsp((d) => ({ ...d, spatialSpeed: v }))}
+                  />
+                </div>
 
-                  <div className="pulse-card rounded-2xl p-4 flex items-center justify-between">
+                <div className="pulse-card rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between">
                     <div>
-                      <div className="text-xs font-semibold">Mid/Side Vocal Stripper (L − R)</div>
-                      <div className="text-[10px] font-mono text-white/45">Zero-latency side-channel karaoke mode</div>
+                      <div className="text-xs font-semibold">Lo-Fi Radio Warmth</div>
+                      <div className="text-[10px] font-mono text-white/45">Soft vintage mellow cutoff</div>
+                    </div>
+                    <HardwareToggle
+                      checked={Boolean(dsp.lofiEnabled)}
+                      onChange={(v) => setDsp((d) => ({ ...d, lofiEnabled: v }))}
+                      accent={activeAccent}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                    <div>
+                      <div className="text-xs font-semibold">Stereo Chorus Widener</div>
+                      <div className="text-[10px] font-mono text-white/45">Lush doubled stereo depth</div>
+                    </div>
+                    <HardwareToggle
+                      checked={Boolean(dsp.chorusEnabled)}
+                      onChange={(v) => setDsp((d) => ({ ...d, chorusEnabled: v }))}
+                      accent={activeAccent}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                    <div>
+                      <div className="text-xs font-semibold">Vocal Stripper (Karaoke)</div>
+                      <div className="text-[10px] font-mono text-white/45">Reduces centered vocals</div>
                     </div>
                     <HardwareToggle
                       checked={dsp.vocalStripper}
@@ -5213,7 +5987,7 @@ function PulseAudioCore() {
                 <div className="pulse-card rounded-2xl p-4 space-y-3">
                   <div className="text-xs font-semibold flex items-center gap-2">
                     <Waves className="w-3.5 h-3.5" style={{ color: activeAccent }} />
-                    4 Procedural Atmosphere Layers
+                    Weather & Atmosphere Soundscapes
                   </div>
                   <TactileSlider
                     label="Midnight Rain"
@@ -5224,6 +5998,36 @@ function PulseAudioCore() {
                     accent={activeAccent}
                     displayValue={`${Math.round(dsp.rainGain * 100)}%`}
                     onChange={(v) => setDsp((d) => ({ ...d, rainGain: v }))}
+                  />
+                  <TactileSlider
+                    label="Rolling Thunderstorm"
+                    value={dsp.thunderGain || 0}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    accent={activeAccent}
+                    displayValue={`${Math.round((dsp.thunderGain || 0) * 100)}%`}
+                    onChange={(v) => setDsp((d) => ({ ...d, thunderGain: v }))}
+                  />
+                  <TactileSlider
+                    label="Ocean Waves"
+                    value={dsp.oceanGain || 0}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    accent={activeAccent}
+                    displayValue={`${Math.round((dsp.oceanGain || 0) * 100)}%`}
+                    onChange={(v) => setDsp((d) => ({ ...d, oceanGain: v }))}
+                  />
+                  <TactileSlider
+                    label="Night Wind Breeze"
+                    value={dsp.windGain || 0}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    accent={activeAccent}
+                    displayValue={`${Math.round((dsp.windGain || 0) * 100)}%`}
+                    onChange={(v) => setDsp((d) => ({ ...d, windGain: v }))}
                   />
                   <TactileSlider
                     label="Vinyl Crackle"
@@ -5246,7 +6050,7 @@ function PulseAudioCore() {
                     onChange={(v) => setDsp((d) => ({ ...d, brownGain: v }))}
                   />
                   <TactileSlider
-                    label="40Hz Gamma Binaural"
+                    label="40Hz Gamma Focus"
                     value={dsp.gammaGain}
                     min={0}
                     max={1}
@@ -5675,14 +6479,23 @@ function PulseAudioCore() {
 
               <div className="flex flex-col sm:flex-row gap-2">
                 <div className="grid grid-cols-3 gap-1.5 flex-1">
-                  {['flagship', 'balanced', 'minimal'].map((p) => (
+                  {[
+                    { id: 'flagship', label: 'Flagship', sub: '60Hz · Full' },
+                    { id: 'balanced', label: 'Balanced', sub: '30Hz · Auto' },
+                    { id: 'minimal', label: 'Minimal', sub: 'Pure · Saver' },
+                  ].map((p) => (
                     <button
-                      key={p}
+                      key={p.id}
                       type="button"
-                      onClick={() => applyMasterRigPreset(p)}
-                      className="py-1.5 rounded-xl bg-white/[0.05] border border-white/10 text-[10px] font-mono uppercase tracking-[0.12em] hover:border-white/30 cursor-pointer"
+                      onClick={() => applyMasterRigPreset(p.id)}
+                      className={`py-1.5 px-2 rounded-xl text-[10px] font-mono uppercase tracking-[0.1em] transition cursor-pointer ${
+                        prefs.rigPreset === p.id
+                          ? 'pulse-btn-active font-semibold'
+                          : 'bg-white/[0.04] border border-white/10 text-white/60 hover:text-white'
+                      }`}
                     >
-                      {p}
+                      <div>{p.label}</div>
+                      <div className="text-[8px] opacity-60 normal-case">{p.sub}</div>
                     </button>
                   ))}
                 </div>
@@ -5690,22 +6503,22 @@ function PulseAudioCore() {
                   type="text"
                   value={settingsSearch}
                   onChange={(e) => setSettingsSearch(e.target.value)}
-                  placeholder="Filter settings..."
-                  className="sm:w-48 px-3 py-1.5 rounded-xl bg-white/[0.05] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none"
+                  placeholder="Search settings..."
+                  className="sm:w-44 px-3 py-1.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none"
                 />
               </div>
             </div>
 
             {/* Two-Pane Body */}
             <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
-              <div className="flex md:flex-col gap-1 p-2.5 border-b md:border-b-0 md:border-r border-white/10 overflow-x-auto md:w-56 shrink-0">
+              <div className="flex md:flex-col gap-1 p-2 border-b md:border-b-0 md:border-r border-white/10 overflow-x-auto md:w-52 shrink-0">
                 {[
-                  { id: 'audio', label: 'Audio & Mastering', icon: Headphones },
-                  { id: 'display', label: 'Appearance & Color', icon: Sparkles },
-                  { id: 'hardware', label: 'Hardware & Input', icon: Cpu },
+                  { id: 'audio', label: 'Audio', icon: Headphones },
+                  { id: 'display', label: 'Colors & UI', icon: Sparkles },
+                  { id: 'hardware', label: 'Device', icon: Cpu },
                   { id: 'power', label: 'Power & Sleep', icon: Battery },
                   { id: 'storage', label: 'Security & Vault', icon: Shield },
-                  { id: 'telemetry', label: 'Telemetry & Backup', icon: Activity },
+                  { id: 'telemetry', label: 'Owner & Backup', icon: Activity },
                 ].map((s) => {
                   const Icon = s.icon;
                   const active = settingsSection === s.id;
@@ -5718,16 +6531,23 @@ function PulseAudioCore() {
                         active ? 'pulse-btn-active font-semibold' : 'text-white/55 hover:text-white'
                       }`}
                     >
-                      <Icon className="w-3.5 h-3.5" />
-                      {s.label}
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span>{s.label}</span>
                     </button>
                   );
                 })}
               </div>
 
-              <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-3.5">
+                {(() => {
+                  const q = settingsSearch.trim().toLowerCase();
+                  const showSec = (id, keywords) =>
+                    q ? keywords.some((k) => k.includes(q) || q.includes(k)) : settingsSection === id;
+
+                  return (
+                    <>
                 {/* 1. AUDIO & MASTERING */}
-                {(settingsSection === 'audio' || settingsSearch.trim()) && (
+                {showSec('audio', ['audio', 'eq', 'hpf', 'crossfade', 'limiter', 'balance', 'bluetooth', 'loudness', 'iem', 'speaker']) && (
                   <div className="space-y-3">
                     <div className="text-[10px] font-mono uppercase tracking-[0.18em] text-white/45">
                       Output Device Profiles
@@ -5826,40 +6646,38 @@ function PulseAudioCore() {
                   </div>
                 )}
 
-                {/* 2. APPEARANCE & COLOR CUSTOMIZATION */}
-                {(settingsSection === 'display' || settingsSearch.trim()) && (
+                {/* 2. APPEARANCE & COLOR CUSTOMIZATION (ALL COLOR COMBINATIONS + CUSTOM PICKER) */}
+                {showSec('display', ['color', 'theme', 'purple', 'gold', 'blue', 'green', 'red', 'oled', 'aura', 'vinyl', 'fps', 'lyric', 'boot', 'spectrum']) && (
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
-                      <div className="text-[10px] font-mono uppercase tracking-[0.18em] text-white/45">
-                        Signature Purple Shades
-                      </div>
+                      <span className="text-[10px] font-mono uppercase tracking-[0.16em] text-white/45">
+                        12 Curated Color Combinations
+                      </span>
                       <span className="text-[10px] font-mono" style={{ color: theme.soft }}>
                         Active · {theme.label}
                       </span>
                     </div>
+
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                      {PURPLE_SHADE_ORDER.map((id) => {
-                        const sh = PURPLE_SHADES[id];
-                        const active = prefs.purpleShade === id;
+                      {COLOR_THEME_ORDER.map((key) => {
+                        const sh = COLOR_THEMES[key];
+                        const active = prefs.purpleShade === key && !prefs.lyricReactive;
                         return (
                           <button
-                            key={id}
+                            key={key}
                             type="button"
                             onClick={() => {
-                              triggerHaptic(8);
-                              setPrefs((p) => ({ ...p, purpleShade: id }));
-                              showToast(`Signature Shade · ${sh.name}`);
+                              triggerHaptic(10);
+                              setPrefs((p) => ({ ...p, purpleShade: key, lyricReactive: false }));
+                              showToast(`Theme · ${sh.name}`);
                             }}
-                            className={`p-2.5 rounded-xl flex items-center gap-2 text-xs font-mono cursor-pointer ${
-                              active ? 'pulse-btn-active' : 'pulse-card text-white/70'
+                            className={`px-3 py-2 rounded-xl text-left text-[11px] font-mono flex items-center gap-2 transition cursor-pointer ${
+                              active ? 'pulse-btn-active font-semibold' : 'pulse-card text-white/70 hover:text-white'
                             }`}
                           >
                             <span
-                              className="w-3.5 h-3.5 rounded-full shrink-0"
-                              style={{
-                                backgroundColor: sh.accent,
-                                boxShadow: active ? `0 0 10px ${sh.accent}` : 'none',
-                              }}
+                              className="w-3 h-3 rounded-full shrink-0"
+                              style={{ backgroundColor: sh.accent, boxShadow: `0 0 8px ${sh.accent}` }}
                             />
                             <span className="truncate">{sh.name}</span>
                           </button>
@@ -5867,12 +6685,164 @@ function PulseAudioCore() {
                       })}
                     </div>
 
+                    {/* Interactive Full-Spectrum Color Combination Studio */}
                     <div className="pulse-card rounded-2xl p-3.5 space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <div>
-                          <div className="text-xs text-white">Lyric-Reactive Theme Engine</div>
+                          <div className="text-xs text-white">Custom Color Spectrum</div>
                           <div className="text-[10px] font-mono text-white/45">
-                            Morphs accent per lyric line (swipe badge on Deck anytime)
+                            Slide for any primary + secondary combination
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className="w-5 h-5 rounded-full border border-white/25"
+                            style={{ backgroundColor: prefs.customAccentHex || '#8b5cf6' }}
+                          />
+                          <span
+                            className="w-5 h-5 rounded-full border border-white/25 -ml-2"
+                            style={{ backgroundColor: prefs.customSecondaryHex || '#38bdf8' }}
+                          />
+                        </div>
+                      </div>
+
+                      {/* Primary Hue Full Rainbow Spectrum Bar */}
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[10px] font-mono text-white/55">
+                          <span>Primary Spectrum Hue</span>
+                          <span className="uppercase">{prefs.customAccentHex || '#8b5cf6'}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={360}
+                          step={1}
+                          value={prefs.customHue ?? 262}
+                          onChange={(e) => {
+                            const h = Number(e.target.value);
+                            const hex = hslToHex(h, prefs.customSat ?? 84, prefs.customLight ?? 64);
+                            setPrefs((p) => ({
+                              ...p,
+                              customHue: h,
+                              customAccentHex: hex,
+                              purpleShade: 'custom',
+                              lyricReactive: false,
+                            }));
+                          }}
+                          className="w-full h-3.5 rounded-full appearance-none cursor-pointer"
+                          style={{
+                            background:
+                              'linear-gradient(90deg, #ff2e63 0%, #f97316 17%, #facc15 33%, #10b981 50%, #38bdf8 67%, #8b5cf6 83%, #ff2e63 100%)',
+                          }}
+                        />
+                      </div>
+
+                      {/* Saturation & Vibrance */}
+                      <div className="grid grid-cols-2 gap-3">
+                        <TactileSlider
+                          label="Saturation"
+                          value={prefs.customSat ?? 84}
+                          min={20}
+                          max={100}
+                          step={1}
+                          accent={activeAccent}
+                          displayValue={`${prefs.customSat ?? 84}%`}
+                          onChange={(sat) => {
+                            const hex = hslToHex(prefs.customHue ?? 262, sat, prefs.customLight ?? 64);
+                            setPrefs((p) => ({
+                              ...p,
+                              customSat: sat,
+                              customAccentHex: hex,
+                              purpleShade: 'custom',
+                              lyricReactive: false,
+                            }));
+                          }}
+                        />
+                        <TactileSlider
+                          label="Luminance"
+                          value={prefs.customLight ?? 64}
+                          min={35}
+                          max={80}
+                          step={1}
+                          accent={activeAccent}
+                          displayValue={`${prefs.customLight ?? 64}%`}
+                          onChange={(light) => {
+                            const hex = hslToHex(prefs.customHue ?? 262, prefs.customSat ?? 84, light);
+                            setPrefs((p) => ({
+                              ...p,
+                              customLight: light,
+                              customAccentHex: hex,
+                              purpleShade: 'custom',
+                              lyricReactive: false,
+                            }));
+                          }}
+                        />
+                      </div>
+
+                      {/* Secondary Accent Hue Bar (Dual-Tone Aura & Spectrum Blend) */}
+                      <div className="space-y-1 pt-1 border-t border-white/10">
+                        <div className="flex justify-between text-[10px] font-mono text-white/55">
+                          <span>Secondary Blend Hue (Aura & Spectrum)</span>
+                          <span className="uppercase">{prefs.customSecondaryHex || '#38bdf8'}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={360}
+                          step={1}
+                          value={prefs.customSecHue ?? 199}
+                          onChange={(e) => {
+                            const h = Number(e.target.value);
+                            const hex = hslToHex(h, 88, 62);
+                            setPrefs((p) => ({
+                              ...p,
+                              customSecHue: h,
+                              customSecondaryHex: hex,
+                              purpleShade: 'custom',
+                              lyricReactive: false,
+                            }));
+                          }}
+                          className="w-full h-3 rounded-full appearance-none cursor-pointer"
+                          style={{
+                            background:
+                              'linear-gradient(90deg, #ff2e63 0%, #f97316 17%, #facc15 33%, #10b981 50%, #38bdf8 67%, #8b5cf6 83%, #ff2e63 100%)',
+                          }}
+                        />
+                      </div>
+
+                      {/* Spectrum Visualizer Color Combination Selector */}
+                      <div className="space-y-1.5 pt-1 border-t border-white/10">
+                        <div className="text-[10px] font-mono text-white/55">Spectrum Visualizer Palette</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {SPECTRUM_PALETTES.map((sp) => (
+                            <button
+                              key={sp.id}
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic(8);
+                                setPrefs((p) => ({ ...p, spectrumPalette: sp.id }));
+                                showToast(`Spectrum · ${sp.label}`);
+                              }}
+                              className={`px-2.5 py-1 rounded-lg text-[10px] font-mono cursor-pointer ${
+                                (prefs.spectrumPalette || 'dual') === sp.id
+                                  ? 'pulse-btn-active'
+                                  : 'bg-white/[0.05] text-white/60'
+                              }`}
+                            >
+                              {sp.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Display & Motion Controls */}
+                    <div className="pulse-card rounded-2xl p-3.5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs text-white">Lyric-Reactive Mystery Theme</div>
+                          <div className="text-[10px] font-mono text-white/45">
+                            Surprise color shifts on each lyric line
                           </div>
                         </div>
                         <HardwareToggle
@@ -5881,7 +6851,7 @@ function PulseAudioCore() {
                           accent={activeAccent}
                         />
                       </div>
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-2">
                         <span className="text-xs text-white">True #000000 Pure OLED Black</span>
                         <HardwareToggle
                           checked={prefs.pureOled}
@@ -5894,20 +6864,20 @@ function PulseAudioCore() {
                         value={prefs.auraIntensity}
                         min={0}
                         max={1}
-                        step={0.05}
+                        step={0.02}
                         accent={activeAccent}
                         displayValue={`${Math.round(prefs.auraIntensity * 100)}%`}
                         onChange={(v) => setPrefs((p) => ({ ...p, auraIntensity: v }))}
                       />
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs text-white/80">Vinyl Platter Speed</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs text-white">Vinyl Platter Speed</span>
                         <div className="flex gap-1.5">
                           {[33.3, 45].map((rpm) => (
                             <button
                               key={rpm}
                               type="button"
                               onClick={() => setPrefs((p) => ({ ...p, rpm }))}
-                              className={`px-3 py-1 rounded-lg text-[11px] font-mono cursor-pointer ${
+                              className={`px-2.5 py-1 rounded-lg text-[10px] font-mono cursor-pointer ${
                                 prefs.rpm === rpm ? 'pulse-btn-active' : 'bg-white/[0.05] text-white/60'
                               }`}
                             >
@@ -5916,15 +6886,15 @@ function PulseAudioCore() {
                           ))}
                         </div>
                       </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs text-white/80">Spectrum RTA Cap</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs text-white">Spectrum RTA Cap</span>
                         <div className="flex gap-1.5">
                           {[60, 30].map((fps) => (
                             <button
                               key={fps}
                               type="button"
                               onClick={() => setPrefs((p) => ({ ...p, spectrumFps: fps }))}
-                              className={`px-3 py-1 rounded-lg text-[11px] font-mono cursor-pointer ${
+                              className={`px-2.5 py-1 rounded-lg text-[10px] font-mono cursor-pointer ${
                                 prefs.spectrumFps === fps ? 'pulse-btn-active' : 'bg-white/[0.05] text-white/60'
                               }`}
                             >
@@ -5933,8 +6903,8 @@ function PulseAudioCore() {
                           ))}
                         </div>
                       </div>
-                      <div className="flex items-center justify-between pt-1 border-t border-white/10">
-                        <span className="text-xs text-white/80">3-Act Cinematic Boot Opening</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs text-white">3-Act Cinematic Opening</span>
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
@@ -5958,18 +6928,18 @@ function PulseAudioCore() {
                 )}
 
                 {/* 3. HARDWARE & INPUT */}
-                {(settingsSection === 'hardware' || settingsSearch.trim()) && (
+                {showSec('hardware', ['hardware', 'device', 'haptic', 'media', 'originos', 'neo']) && (
                   <div className="space-y-3">
                     <div className="pulse-card rounded-2xl p-3.5 space-y-3">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs text-white">X-Axis Linear Motor Haptics</span>
+                        <span className="text-xs text-white">Haptic Feedback</span>
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
                             onClick={() => triggerHaptic([12, 30, 12])}
                             className="px-2.5 py-1 rounded-lg bg-white/[0.06] text-[10px] font-mono text-white/75 cursor-pointer"
                           >
-                            Test Pulse
+                            Test
                           </button>
                           <HardwareToggle
                             checked={prefs.haptics}
@@ -5979,7 +6949,7 @@ function PulseAudioCore() {
                         </div>
                       </div>
                       <div className="flex items-center justify-between">
-                        <span className="text-xs text-white">OS Lock-Screen MediaSession</span>
+                        <span className="text-xs text-white">Lock-Screen Media Controls</span>
                         <HardwareToggle
                           checked={prefs.mediaSession}
                           onChange={(v) => setPrefs((p) => ({ ...p, mediaSession: v }))}
@@ -5988,55 +6958,56 @@ function PulseAudioCore() {
                       </div>
                     </div>
 
-                    <div className="pulse-card rounded-2xl p-3.5 space-y-2.5">
-                      <div className="text-[10px] font-mono uppercase tracking-[0.16em]" style={{ color: theme.soft }}>
-                        iQOO Neo 10R · OriginOS 6 Survival Checklist
-                      </div>
-                      {[
-                        'Background power consumption -> Allow',
-                        'App Battery -> Unrestricted (disable auto-pause)',
-                        'Lock PULSE AUDIO app card in Recents',
-                      ].map((step, idx) => {
-                        const done = Boolean(prefs.originChecklist?.[idx]);
-                        return (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() =>
-                              setPrefs((p) => {
-                                const arr = [...(p.originChecklist || [false, false, false])];
-                                arr[idx] = !arr[idx];
-                                return { ...p, originChecklist: arr };
-                              })
-                            }
-                            className="w-full flex items-center gap-2.5 text-left text-xs text-white/80 cursor-pointer"
-                          >
-                            <span
-                              className="w-4 h-4 rounded border flex items-center justify-center shrink-0"
-                              style={{
-                                borderColor: done ? activeAccent : 'rgba(255,255,255,0.25)',
-                                backgroundColor: done ? activeAccent : 'transparent',
-                              }}
+                    {showOwnerInfo && (
+                      <div className="pulse-card rounded-2xl p-3.5 space-y-2.5">
+                        <div className="text-[10px] font-mono uppercase tracking-[0.16em]" style={{ color: theme.soft }}>
+                          Owner · OriginOS 6 Survival Checklist
+                        </div>
+                        {[
+                          'Background power consumption -> Allow',
+                          'App Battery -> Unrestricted (disable auto-pause)',
+                          'Lock PULSE AUDIO app card in Recents',
+                        ].map((step, idx) => {
+                          const done = Boolean(prefs.originChecklist?.[idx]);
+                          return (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() =>
+                                setPrefs((p) => {
+                                  const arr = [...(p.originChecklist || [false, false, false])];
+                                  arr[idx] = !arr[idx];
+                                  return { ...p, originChecklist: arr };
+                                })
+                              }
+                              className="w-full flex items-center gap-2.5 text-left text-xs text-white/80 cursor-pointer"
                             >
-                              {done && <Check className="w-3 h-3 text-white" />}
-                            </span>
-                            <span className={done ? 'line-through text-white/45' : ''}>{step}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
+                              <span
+                                className="w-4 h-4 rounded border flex items-center justify-center shrink-0"
+                                style={{
+                                  borderColor: done ? activeAccent : 'rgba(255,255,255,0.25)',
+                                  backgroundColor: done ? activeAccent : 'transparent',
+                                }}
+                              >
+                                {done && <Check className="w-3 h-3 text-white" />}
+                              </span>
+                              <span className={done ? 'line-through text-white/45' : ''}>{step}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
 
                 {/* 4. POWER & SLEEP */}
-                {(settingsSection === 'power' || settingsSearch.trim()) && (
+                {showSec('power', ['power', 'battery', 'sleep', 'clock', 'night', 'eco', 'saver']) && (
                   <div className="space-y-3">
                     <div className="pulse-card rounded-2xl p-3.5 space-y-3">
-                      <div className="flex items-center justify-between text-xs font-mono">
-                        <span className="text-white/60">Battery Telemetry</span>
-                        <span>
-                          {Math.round(batteryInfo.level * 100)}% {batteryInfo.charging ? '· Charging' : '· On Battery'} ·
-                          Tier: <span style={{ color: activeAccent }}>{effectivePowerTier.toUpperCase()}</span>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-white/80">Power Tier</span>
+                        <span className="text-[10px] font-mono uppercase" style={{ color: theme.soft }}>
+                          {effectivePowerTier} · {Math.round(batteryInfo.level * 100)}%
                         </span>
                       </div>
                       <div className="grid grid-cols-4 gap-1.5">
@@ -6058,28 +7029,44 @@ function PulseAudioCore() {
                     <div className="pulse-card rounded-2xl p-3.5 space-y-3">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold flex items-center gap-2">
-                          <Moon className="w-3.5 h-3.5" style={{ color: activeAccent }} />
-                          True Sleep Timer & 45s Wind-Down
+                          <Clock className="w-3.5 h-3.5" style={{ color: activeAccent }} />
+                          Sleep Timer & OLED Night Clock
                         </span>
-                        <HardwareToggle
-                          checked={prefs.sleepWindDown}
-                          onChange={(v) => setPrefs((p) => ({ ...p, sleepWindDown: v }))}
-                          accent={activeAccent}
-                        />
+                        {(sleepEndAt || sleepFinishTrack) && (
+                          <div className="flex items-center gap-2">
+                            <span className="text-[10px] font-mono tabular-nums" style={{ color: theme.soft }}>
+                              {sleepEndAt
+                                ? formatTime(Math.max(0, Math.ceil((sleepEndAt - nowClock.getTime()) / 1000)))
+                                : 'Track End'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSleepEndAt(null);
+                                setSleepFinishTrack(false);
+                                engineRef.current.resetSleepWindDown();
+                                showToast('Sleep Timer cancelled');
+                              }}
+                              className="text-[10px] font-mono text-red-300 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        )}
                       </div>
                       <div className="flex flex-wrap gap-1.5">
-                        {[15, 30, 45, 60].map((m) => (
+                        {[15, 30, 45, 60].map((mins) => (
                           <button
-                            key={m}
+                            key={mins}
                             type="button"
                             onClick={() => {
                               setSleepFinishTrack(false);
-                              setSleepEndAt(Date.now() + m * 60 * 1000);
-                              showToast(`Sleep Timer · ${m} min`);
+                              setSleepEndAt(Date.now() + mins * 60 * 1000);
+                              showToast(`Sleep Timer · ${mins} min`);
                             }}
-                            className="px-3 py-1.5 rounded-xl bg-white/[0.06] text-xs font-mono cursor-pointer"
+                            className="px-3 py-1.5 rounded-xl bg-white/[0.05] border border-white/10 text-[11px] font-mono text-white/75 hover:text-white cursor-pointer"
                           >
-                            {m}m
+                            {mins}m
                           </button>
                         ))}
                         <button
@@ -6087,28 +7074,22 @@ function PulseAudioCore() {
                           onClick={() => {
                             setSleepEndAt(null);
                             setSleepFinishTrack(true);
-                            showToast('Sleep · Stop after current track');
+                            showToast('Sleep Timer · End of Track');
                           }}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-mono cursor-pointer ${
-                            sleepFinishTrack ? 'pulse-btn-active' : 'bg-white/[0.06]'
+                          className={`px-3 py-1.5 rounded-xl text-[11px] font-mono cursor-pointer ${
+                            sleepFinishTrack ? 'pulse-btn-active' : 'bg-white/[0.05] border border-white/10 text-white/75'
                           }`}
                         >
                           Track End
                         </button>
-                        {(sleepEndAt || sleepFinishTrack) && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSleepEndAt(null);
-                              setSleepFinishTrack(false);
-                              engineRef.current.resetSleepWindDown();
-                              showToast('Sleep Timer cancelled');
-                            }}
-                            className="px-3 py-1.5 rounded-xl bg-red-500/20 text-xs font-mono text-red-200 cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        )}
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs text-white/80">45s Gradual Audio Wind-Down</span>
+                        <HardwareToggle
+                          checked={prefs.sleepWindDown}
+                          onChange={(v) => setPrefs((p) => ({ ...p, sleepWindDown: v }))}
+                          accent={activeAccent}
+                        />
                       </div>
                       <button
                         type="button"
@@ -6116,17 +7097,76 @@ function PulseAudioCore() {
                           setShowSettings(false);
                           setNightClock(true);
                         }}
-                        className="w-full py-2.5 rounded-xl pulse-btn-active text-xs font-mono uppercase tracking-[0.14em] flex items-center justify-center gap-2 cursor-pointer"
+                        className="w-full py-2 rounded-xl pulse-btn-active text-[11px] font-mono uppercase tracking-[0.14em] flex items-center justify-center gap-2 cursor-pointer"
                       >
-                        <Clock className="w-3.5 h-3.5" /> Launch #000000 OLED Night Clock
+                        <Moon className="w-3.5 h-3.5" /> Launch #000000 Night Clock
                       </button>
                     </div>
                   </div>
                 )}
 
                 {/* 5. SECURITY & VAULT */}
-                {(settingsSection === 'storage' || settingsSearch.trim()) && (
+                {showSec('storage', ['security', 'vault', 'google', 'drive', 'pin', 'fingerprint', 'lock', 'privacy', 'offline', 'id3', 'lyrics']) && (
                   <div className="space-y-3">
+                    {/* Fix 6: Restored Offline Vault & Privacy Controls */}
+                    <div className="pulse-card rounded-2xl p-3.5 space-y-3">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold">Offline Music Vault & Privacy</span>
+                        <span className="text-[10px] font-mono text-white/55">
+                          {formatBytes(vaultBytes)} / {prefs.vaultCapGb} GB {persistGranted ? '· Persistent' : ''}
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${clamp((vaultBytes / ((prefs.vaultCapGb || 10) * 1024 * 1024 * 1024)) * 100, 2, 100)}%`,
+                            backgroundColor: activeAccent,
+                          }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs text-white/80">Auto-Read Cover Art & Tags (ID3)</span>
+                        <HardwareToggle
+                          checked={prefs.autoId3}
+                          onChange={(v) => setPrefs((p) => ({ ...p, autoId3: v }))}
+                          accent={activeAccent}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs text-white/80">Online Synced Lyrics Lookup (LRCLIB)</span>
+                        <HardwareToggle
+                          checked={prefs.autoLrclib}
+                          onChange={(v) => setPrefs((p) => ({ ...p, autoLrclib: v }))}
+                          accent={activeAccent}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!wipeVaultConfirm) {
+                            setWipeVaultConfirm(true);
+                            setTimeout(() => setWipeVaultConfirm(false), 3500);
+                            return;
+                          }
+                          engineRef.current?.stopAndClear();
+                          setIsPlaying(false);
+                          await vaultClearAll();
+                          memoryBlobsRef.current = {};
+                          memoryBlobOrderRef.current = [];
+                          setVaultBytes(0);
+                          setTracks((prev) => prev.filter((t) => t.source === 'demo'));
+                          setQueueIds(DEMO_TRACK_SEEDS.map((s) => s.id));
+                          setCurrentTrackId(DEMO_TRACK_SEEDS[0].id);
+                          setWipeVaultConfirm(false);
+                          showToast('Offline Vault cleared');
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-red-500/15 border border-red-400/30 text-[10px] font-mono text-red-200 cursor-pointer"
+                      >
+                        {wipeVaultConfirm ? 'Tap Again to Wipe Local Vault' : 'Wipe Offline Vault'}
+                      </button>
+                    </div>
+
                     {/* Google Login & Zero-Trust Drive Access Control */}
                     <div className="pulse-card rounded-2xl p-3.5 space-y-3">
                       <div className="flex items-center justify-between gap-2">
@@ -6179,7 +7219,7 @@ function PulseAudioCore() {
                           <button
                             type="button"
                             onClick={() => {
-                              setPrefs((p) => ({ ...p, ownerEmail: ownerEmailDraft.trim().toLowerCase() }));
+                              updateSecurityPrefs({ ownerEmail: ownerEmailDraft.trim().toLowerCase() });
                               logSecurityEvent('OWNER_UPDATED', `Updated owner email lock`);
                               showToast('Owner Email Lock Saved');
                             }}
@@ -6307,7 +7347,7 @@ function PulseAudioCore() {
                           <button
                             type="button"
                             onClick={() => {
-                              setPrefs((p) => ({ ...p, biometricCredId: '' }));
+                              updateSecurityPrefs({ biometricCredId: '' });
                               showToast('Fingerprint lock removed');
                             }}
                             className="px-2.5 py-1.5 rounded-lg bg-red-500/20 text-[10px] font-mono text-red-200 shrink-0 cursor-pointer"
@@ -6354,7 +7394,7 @@ function PulseAudioCore() {
                             <button
                               type="button"
                               onClick={() => {
-                                setPrefs((p) => ({ ...p, pinHash: '', pinSalt: '', pinCode: '' }));
+                                updateSecurityPrefs({ pinHash: '', pinSalt: '', pinCode: '' });
                                 showToast('Vault PIN cleared');
                               }}
                               className="px-3 py-1.5 rounded-xl bg-red-500/20 text-[11px] font-mono text-red-200 cursor-pointer"
@@ -6384,12 +7424,12 @@ function PulseAudioCore() {
                         </div>
                       </div>
 
-                      {/* Scorched Earth 10-Fail Self-Defense */}
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
+                      {/* Scorched-Earth Defense */}
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/10">
                         <div>
-                          <div className="text-xs text-white">Scorched-Earth Defense (10 Fails)</div>
-                          <div className="text-[10px] font-mono text-white/45">
-                            Auto-wipes local vault & locks 15m on brute force
+                          <div className="text-[11px] text-white/85">Scorched-Earth Defense</div>
+                          <div className="text-[9px] font-mono text-white/45">
+                            Auto-wipe local vault after 10 wrong attempts
                           </div>
                         </div>
                         <HardwareToggle
@@ -6400,56 +7440,74 @@ function PulseAudioCore() {
                       </div>
                     </div>
 
-                    {/* Live Security Audit Log */}
-                    <div className="pulse-card rounded-2xl p-3.5 space-y-2">
-                      <div className="text-[10px] font-mono uppercase tracking-[0.16em] text-white/45">
-                        Recent Security Audit Log (On-Device)
-                      </div>
-                      {securityEvents.length === 0 ? (
-                        <div className="text-[11px] font-mono text-white/35">No security events logged yet.</div>
-                      ) : (
-                        <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
-                          {securityEvents.slice(0, 8).map((ev) => (
-                            <div
-                              key={ev.id}
-                              className="text-[10px] font-mono flex items-center justify-between gap-2 bg-white/[0.02] px-2.5 py-1.5 rounded-lg"
-                            >
-                              <span className="truncate text-white/75">
-                                <span style={{ color: ev.type.includes('BLOCKED') || ev.type.includes('LOCKOUT') ? '#f87171' : theme.soft }}>
-                                  [{ev.type}]
-                                </span>{' '}
-                                {ev.detail}
-                              </span>
-                              <span className="text-white/35 shrink-0">
-                                {new Date(ev.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                              </span>
-                            </div>
-                          ))}
+                    {/* Live Security Audit Log (Owner Diagnostics Only) */}
+                    {showOwnerInfo && (
+                      <div className="pulse-card rounded-2xl p-3.5 space-y-2">
+                        <div className="text-[10px] font-mono uppercase tracking-[0.16em] text-white/45">
+                          Owner · Security Audit Log
                         </div>
-                      )}
-                    </div>
+                        {securityEvents.length === 0 ? (
+                          <div className="text-[11px] font-mono text-white/35">No security events logged yet.</div>
+                        ) : (
+                          <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                            {securityEvents.slice(0, 8).map((ev) => (
+                              <div
+                                key={ev.id}
+                                className="text-[10px] font-mono flex items-center justify-between gap-2 bg-white/[0.02] px-2.5 py-1.5 rounded-lg"
+                              >
+                                <span className="truncate text-white/75">
+                                  <span style={{ color: ev.type.includes('BLOCKED') || ev.type.includes('LOCKOUT') ? '#f87171' : theme.soft }}>
+                                    [{ev.type}]
+                                  </span>{' '}
+                                  {ev.detail}
+                                </span>
+                                <span className="text-white/35 shrink-0">
+                                  {new Date(ev.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {/* 6. TELEMETRY & BACKUP */}
-                {(settingsSection === 'telemetry' || settingsSearch.trim()) && (
+                {/* 6. OWNER TELEMETRY & BACKUP */}
+                {showSec('telemetry', ['owner', 'telemetry', 'backup', 'export', 'import', 'reset', 'dac', 'ram']) && (
                   <div className="space-y-3">
-                    <div className="pulse-card rounded-2xl p-3.5 grid grid-cols-3 gap-2 text-center font-mono">
+                    <div className="pulse-card rounded-2xl p-3.5 flex items-center justify-between gap-2">
                       <div>
-                        <div className="text-[10px] text-white/45">DAC RATE</div>
-                        <div className="text-sm">{(engineRef.current.sampleRate / 1000).toFixed(1)}kHz</div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-white/45">RAM BLOBS</div>
-                        <div className="text-sm">{engineRef.current.getActiveBlobCount()} / 2</div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-white/45">ANALYZED</div>
-                        <div className="text-sm">
-                          {tracks.filter((t) => t.analyzed).length} / {tracks.length}
+                        <div className="text-xs font-semibold text-white">Owner Pro Diagnostics</div>
+                        <div className="text-[10px] font-mono text-white/45">
+                          Show DAC rate, BPM/Key on Deck, Audit Log & OriginOS checklist
                         </div>
                       </div>
+                      <HardwareToggle
+                        checked={showOwnerInfo}
+                        onChange={(v) => setPrefs((p) => ({ ...p, ownerDiagnostics: v }))}
+                        accent={activeAccent}
+                      />
                     </div>
+
+                    {showOwnerInfo && (
+                      <div className="pulse-card rounded-2xl p-3.5 grid grid-cols-3 gap-2 text-center font-mono">
+                        <div>
+                          <div className="text-[10px] text-white/45">DAC RATE</div>
+                          <div className="text-sm">{(engineRef.current.sampleRate / 1000).toFixed(1)}kHz</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-white/45">RAM BLOBS</div>
+                          <div className="text-sm">{engineRef.current.getActiveBlobCount()} / 2</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-white/45">ANALYZED</div>
+                          <div className="text-sm">
+                            {tracks.filter((t) => t.analyzed).length} / {tracks.length}
+                          </div>
+                        </div>
+                      </div>
+                    )}
 
                     <div className="flex flex-wrap gap-2">
                       <button
@@ -6507,6 +7565,9 @@ function PulseAudioCore() {
                     </div>
                   </div>
                 )}
+                    </>
+                  );
+                })()}
               </div>
             </div>
           </div>
@@ -6530,31 +7591,132 @@ function PulseAudioCore() {
                 type="text"
                 value={cmdQuery}
                 onChange={(e) => setCmdQuery(e.target.value)}
-                placeholder="Jump to track, vibe, or shade..."
+                placeholder="Jump to track, preset, color, or action..."
                 className="flex-1 bg-transparent text-sm text-white placeholder:text-white/35 focus:outline-none py-1.5"
               />
               <button type="button" onClick={() => setShowCmd(false)} className="text-white/50 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="max-h-64 overflow-y-auto space-y-1">
-              {tracks
-                .filter((t) => `${t.title} ${t.artist} ${t.mood}`.toLowerCase().includes(cmdQuery.toLowerCase()))
-                .map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => {
-                      playTrackById(t.id, true);
-                      setShowCmd(false);
-                      setCmdQuery('');
-                    }}
-                    className="w-full px-3 py-2 rounded-xl hover:bg-white/[0.06] flex items-center justify-between text-left cursor-pointer"
-                  >
-                    <span className="text-xs font-medium truncate">{t.title}</span>
-                    <span className="text-[10px] font-mono text-white/45">{t.bpm} BPM</span>
-                  </button>
-                ))}
+            <div className="max-h-72 overflow-y-auto space-y-3 pr-0.5">
+              {(() => {
+                const q = cmdQuery.trim().toLowerCase();
+                const matchedTracks = tracks.filter((t) =>
+                  `${t.title} ${t.artist} ${t.mood}`.toLowerCase().includes(q)
+                );
+                const matchedPresets = [...VIBE_MODES, ...customPresets].filter((v) =>
+                  v.label.toLowerCase().includes(q)
+                );
+                const matchedColors = COLOR_THEME_ORDER.map((k) => COLOR_THEMES[k]).filter((c) =>
+                  c.name.toLowerCase().includes(q)
+                );
+                const quickActions = [
+                  { id: 'act-zen', label: 'Enter Zen Mode', run: () => setZenMode(true) },
+                  { id: 'act-clock', label: 'Launch OLED Night Clock', run: () => setNightClock(true) },
+                  { id: 'act-studio', label: 'Open Studio Console', run: () => setActivePage('studio') },
+                  { id: 'act-lib', label: 'Open Smart Library', run: () => setActivePage('library') },
+                  { id: 'act-settings', label: 'Open Settings Vault', run: () => setShowSettings(true) },
+                ].filter((a) => !q || a.label.toLowerCase().includes(q));
+
+                return (
+                  <>
+                    {matchedTracks.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="px-2 text-[9px] font-mono uppercase tracking-[0.16em] text-white/35">
+                          Tracks
+                        </div>
+                        {matchedTracks.slice(0, 6).map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => {
+                              playTrackById(t.id, true);
+                              setShowCmd(false);
+                              setCmdQuery('');
+                            }}
+                            className="w-full px-3 py-2 rounded-xl hover:bg-white/[0.06] flex items-center justify-between text-left cursor-pointer"
+                          >
+                            <span className="text-xs font-medium truncate">{t.title}</span>
+                            <span className="text-[10px] font-mono text-white/45">{t.artist}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {matchedPresets.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="px-2 text-[9px] font-mono uppercase tracking-[0.16em] text-white/35">
+                          Sound Presets
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 px-1">
+                          {matchedPresets.map((v) => (
+                            <button
+                              key={v.id}
+                              type="button"
+                              onClick={() => {
+                                applyVibeMode(v.id);
+                                setShowCmd(false);
+                                setCmdQuery('');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[10px] font-mono text-white/80 cursor-pointer"
+                            >
+                              {v.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {matchedColors.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="px-2 text-[9px] font-mono uppercase tracking-[0.16em] text-white/35">
+                          Color Themes
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 px-1">
+                          {matchedColors.slice(0, 8).map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => {
+                                setPrefs((p) => ({ ...p, purpleShade: c.id, lyricReactive: false }));
+                                showToast(`Theme · ${c.name}`);
+                                setShowCmd(false);
+                                setCmdQuery('');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[10px] font-mono text-white/80 flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: c.accent }} />
+                              {c.name}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {quickActions.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="px-2 text-[9px] font-mono uppercase tracking-[0.16em] text-white/35">
+                          Quick Actions
+                        </div>
+                        {quickActions.map((a) => (
+                          <button
+                            key={a.id}
+                            type="button"
+                            onClick={() => {
+                              a.run();
+                              setShowCmd(false);
+                              setCmdQuery('');
+                            }}
+                            className="w-full px-3 py-1.5 rounded-xl hover:bg-white/[0.06] text-left text-xs text-white/75 cursor-pointer"
+                          >
+                            {a.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -6565,7 +7727,7 @@ function PulseAudioCore() {
         <div
           className="fixed inset-0 z-50 bg-black flex flex-col items-center justify-center p-6 text-center"
           style={{
-            background: `radial-gradient(circle at 50% 45%, rgba(${theme.rgb}, 0.25) 0%, #000000 72%)`,
+            background: `radial-gradient(circle at 50% 42%, rgba(${theme.rgb}, 0.28) 0%, #000000 72%)`,
           }}
         >
           <button
@@ -6575,7 +7737,10 @@ function PulseAudioCore() {
           >
             <Minimize2 className="w-4 h-4" />
           </button>
-          <div className="w-60 h-60 rounded-3xl overflow-hidden border border-white/15 shadow-2xl mb-6">
+          <div
+            className="w-60 h-60 rounded-3xl overflow-hidden border border-white/15 shadow-2xl mb-6 transition-all duration-700"
+            style={{ boxShadow: `0 24px 70px rgba(${theme.rgb}, 0.32)` }}
+          >
             <EditorialArtwork
               type={currentTrack.artType}
               accent={activeAccent}
@@ -6583,21 +7748,40 @@ function PulseAudioCore() {
               coverUrl={currentTrack.coverUrl}
             />
           </div>
-          <h2 className="text-2xl font-semibold">{currentTrack.title}</h2>
+          <h2 className="text-2xl font-semibold tracking-tight">{currentTrack.title}</h2>
           <p className="text-xs font-mono text-white/50 mt-1">{currentTrack.artist}</p>
           {activeLyricText && (
             <p className="mt-6 max-w-md text-base font-medium transition-colors duration-500" style={{ color: theme.soft }}>
               {activeLyricText}
             </p>
           )}
-          <button
-            type="button"
-            onClick={handleTogglePlay}
-            className="mt-8 w-14 h-14 rounded-full flex items-center justify-center text-white cursor-pointer"
-            style={{ backgroundColor: activeAccent, boxShadow: `0 0 30px rgba(${theme.rgb}, 0.6)` }}
-          >
-            {isPlaying ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6 ml-0.5" />}
-          </button>
+          <div className="mt-8 flex items-center gap-5">
+            <button
+              type="button"
+              onClick={handlePrev}
+              className="w-11 h-11 rounded-full pulse-card flex items-center justify-center text-white/75 hover:text-white active:scale-95 transition cursor-pointer"
+              aria-label="Previous Track"
+            >
+              <SkipBack className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleTogglePlay}
+              className="w-14 h-14 rounded-full flex items-center justify-center text-white active:scale-95 transition cursor-pointer"
+              style={{ backgroundColor: activeAccent, boxShadow: `0 0 32px rgba(${theme.rgb}, 0.6)` }}
+              aria-label="Play or Pause"
+            >
+              {isPlaying ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6 ml-0.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={handleNext}
+              className="w-11 h-11 rounded-full pulse-card flex items-center justify-center text-white/75 hover:text-white active:scale-95 transition cursor-pointer"
+              aria-label="Next Track"
+            >
+              <SkipForward className="w-5 h-5" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -6607,9 +7791,14 @@ function PulseAudioCore() {
           onClick={() => setNightClock(false)}
           className="fixed inset-0 z-50 bg-black flex flex-col items-center justify-center p-6 text-center cursor-pointer"
         >
-          <div className="text-6xl font-mono tracking-wider text-white/35">
+          <div className="text-6xl font-mono tracking-wider text-white/35 tabular-nums">
             {nowClock.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </div>
+          {sleepEndAt && (
+            <div className="mt-3 text-xs font-mono tabular-nums" style={{ color: theme.soft, opacity: 0.65 }}>
+              Sleep in {formatTime(Math.max(0, Math.ceil((sleepEndAt - nowClock.getTime()) / 1000)))}
+            </div>
+          )}
           <div className="mt-4 text-xs font-mono text-white/25">
             {currentTrack?.title} · Tap anywhere to exit
           </div>
