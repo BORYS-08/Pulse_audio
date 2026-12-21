@@ -1,63 +1,100 @@
-import type { Track, LyricLine } from '../types/audio'
-
-interface Id3Metadata { title?: string; artist?: string; album?: string; cover?: Blob }
-
-function readSyncString(bytes: Uint8Array, start: number, length: number, encoding = 3) {
-  const slice = bytes.slice(start, start + length)
-  if (encoding === 1) {
-    let text = ''
-    for (let i = 2; i + 1 < slice.length; i += 2) text += String.fromCharCode((slice[i] << 8) | slice[i + 1])
-    return text.replace(/\0/g, '')
-  }
-  if (encoding === 2) {
-    let text = ''
-    for (let i = 0; i + 1 < slice.length; i += 2) text += String.fromCharCode((slice[i] << 8) | slice[i + 1])
-    return text.replace(/\0/g, '')
-  }
-  return new TextDecoder('utf-8').decode(slice).replace(/\0/g, '')
-}
-export async function parseId3(file: Blob): Promise<Id3Metadata> {
-  const bytes = new Uint8Array(await file.slice(0, 12 * 1024 * 1024).arrayBuffer())
-  if (new TextDecoder().decode(bytes.slice(0, 3)) !== 'ID3') return {}
-  const size = ((bytes[6] & 0x7f) << 21) | ((bytes[7] & 0x7f) << 14) | ((bytes[8] & 0x7f) << 7) | (bytes[9] & 0x7f)
-  const limit = Math.min(bytes.length, size + 10)
-  const result: Id3Metadata = {}
-  for (let i = 10; i + 10 < limit;) {
-    const id = String.fromCharCode(...bytes.slice(i, i + 4))
-    const frameSize = (bytes[i + 4] << 24) | (bytes[i + 5] << 16) | (bytes[i + 6] << 8) | bytes[i + 7]
-    if (frameSize <= 0 || i + 10 + frameSize > limit) break
-    const encoding = bytes[i + 10]
-    const payload = bytes.slice(i + 11, i + 10 + frameSize)
-    if (id === 'TIT2') result.title = readSyncString(payload, 0, payload.length, encoding)
-    if (id === 'TPE1') result.artist = readSyncString(payload, 0, payload.length, encoding)
-    if (id === 'TALB') result.album = readSyncString(payload, 0, payload.length, encoding)
-    if (id === 'APIC') {
-      let mimeEnd = -1
-      for (let j = 1; j < payload.length; j++) if (payload[j] === 0) { mimeEnd = j; break }
-      const mime = new TextDecoder().decode(payload.slice(1, mimeEnd))
-      let imageStart = mimeEnd + 2
-      for (let j = imageStart; j < payload.length - 10; j++) if (payload[j] === 0) { imageStart = j + 1; break }
-      const image = payload.slice(imageStart)
-      if (image.length) result.cover = new Blob([image], { type: mime || 'image/jpeg' })
-    }
-    i += 10 + frameSize
-  }
-  return result
+export interface ParsedID3 {
+  title: string;
+  artist: string;
+  album: string;
+  coverBlob: Blob | null;
 }
 
-export function parseSimpleId3Name(file: File) {
-  return file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g,' ').trim()
-}
-export async function fetchLyrics(track: Track): Promise<LyricLine[]> {
+export async function parseID3v2(file: Blob): Promise<ParsedID3> {
+  const result: ParsedID3 = { title: '', artist: '', album: '', coverBlob: null };
   try {
-    const params=new URLSearchParams({artist_name:track.artist,track_name:track.title,duration:String(Math.round(track.duration))})
-    const res=await fetch(`https://lrclib.net/api/get?${params}`)
-    if(!res.ok) return track.lyrics
-    const data=await res.json()
-    if(!data.syncedLyrics) return track.lyrics
-    return data.syncedLyrics.split('\n').map((line:string)=>{
-      const match=line.match(/^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$/)
-      return match ? {time:Number(match[1])*60+Number(match[2]),text:match[3]} : null
-    }).filter(Boolean) as LyricLine[]
-  } catch { return track.lyrics }
+    const slice = await file.slice(0, 512 * 1024).arrayBuffer();
+    const bytes = new Uint8Array(slice);
+    if (bytes.length < 10 || bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33) {
+      return result;
+    }
+    const ver = bytes[3];
+    const tagSize =
+      ((bytes[6] & 0x7f) << 21) |
+      ((bytes[7] & 0x7f) << 14) |
+      ((bytes[8] & 0x7f) << 7) |
+      (bytes[9] & 0x7f);
+    const limit = Math.min(bytes.length, 10 + tagSize);
+    let pos = 10;
+
+    const decodeText = (arr: Uint8Array, enc: number): string => {
+      try {
+        if (enc === 1 || enc === 2) {
+          return new TextDecoder(enc === 1 ? 'utf-16' : 'utf-16be').decode(arr).replace(/\0/g, '').trim();
+        }
+        return new TextDecoder('utf-8').decode(arr).replace(/\0/g, '').trim();
+      } catch {
+        return '';
+      }
+    };
+
+    while (pos + 10 < limit) {
+      const id = String.fromCharCode(bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]);
+      if (!/^[A-Z0-9]{4}$/.test(id)) break;
+      const size =
+        ver === 4
+          ? ((bytes[pos + 4] & 0x7f) << 21) |
+            ((bytes[pos + 5] & 0x7f) << 14) |
+            ((bytes[pos + 6] & 0x7f) << 7) |
+            (bytes[pos + 7] & 0x7f)
+          : (bytes[pos + 4] << 24) | (bytes[pos + 5] << 16) | (bytes[pos + 6] << 8) | bytes[pos + 7];
+      pos += 10;
+      if (size <= 0 || pos + size > limit) break;
+
+      const frame = bytes.subarray(pos, pos + size);
+      if (id === 'TIT2') result.title = decodeText(frame.subarray(1), frame[0]);
+      else if (id === 'TPE1') result.artist = decodeText(frame.subarray(1), frame[0]);
+      else if (id === 'TALB') result.album = decodeText(frame.subarray(1), frame[0]);
+      else if (id === 'APIC' && !result.coverBlob) {
+        const enc = frame[0];
+        let p = 1;
+        while (p < frame.length && frame[p] !== 0) p++;
+        const mime = new TextDecoder('latin1').decode(frame.subarray(1, p)) || 'image/jpeg';
+        p += 2;
+        if (enc === 1 || enc === 2) {
+          while (p + 1 < frame.length && !(frame[p] === 0 && frame[p + 1] === 0)) p += 2;
+          p += 2;
+        } else {
+          while (p < frame.length && frame[p] !== 0) p++;
+          p += 1;
+        }
+        if (p < frame.length) {
+          result.coverBlob = new Blob([frame.subarray(p)], { type: mime });
+        }
+      }
+      pos += size;
+    }
+  } catch {
+    // Ignore malformed tags
+  }
+  return result;
+}
+
+export async function fetchLrclibLyrics(title: string, artist: string): Promise<Array<{ time: number; text: string }>> {
+  try {
+    const q = encodeURIComponent(`${title} ${artist}`.trim());
+    const resp = await fetch(`https://lrclib.net/api/search?q=${q}`);
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as Array<{ syncedLyrics?: string }>;
+    const match = (data || []).find((item) => item.syncedLyrics);
+    if (!match?.syncedLyrics) return [];
+    const lines: Array<{ time: number; text: string }> = [];
+    match.syncedLyrics.split('\n').forEach((row) => {
+      const m = row.match(/\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)/);
+      if (m && m[3].trim()) {
+        lines.push({
+          time: parseInt(m[1], 10) * 60 + parseFloat(m[2]),
+          text: m[3].trim(),
+        });
+      }
+    });
+    return lines;
+  } catch {
+    return [];
+  }
 }
