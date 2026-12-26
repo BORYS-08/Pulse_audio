@@ -132,8 +132,8 @@ export default function AuthGate({ app }: { app: AppViewContext }) {
           }
         `}</style>
         <div
-          className="w-full max-w-sm sm:max-w-md rounded-3xl bg-zinc-950/95 backdrop-blur-2xl border p-5 sm:p-6 space-y-5 shadow-2xl overflow-hidden"
-          style={{ borderColor: tamperDetected ? 'rgba(239, 68, 68, 0.55)' : `rgba(${theme.rgb}, 0.34)` }}
+          className="w-full max-w-[390px] rounded-[28px] bg-[#060608]/95 backdrop-blur-2xl border p-6 sm:p-7 space-y-5 shadow-[0_32px_90px_rgba(0,0,0,0.92)] overflow-hidden"
+          style={{ borderColor: tamperDetected ? 'rgba(239, 68, 68, 0.5)' : `rgba(${theme.rgb}, 0.28)` }}
         >
           {/* Emblem & Title (Stealth 5-Tap Trigger for Sovereign Owner Portal) */}
           <div className="flex flex-col items-center text-center">
@@ -181,89 +181,127 @@ export default function AuthGate({ app }: { app: AppViewContext }) {
               )}
 
               {firebaseUser ? (
-                <div className="rounded-2xl bg-white/[0.04] border border-white/10 p-3 flex items-center justify-between gap-2">
+                <div className="rounded-2xl bg-white/[0.03] border border-white/[0.09] p-3.5 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-[10px] font-mono uppercase tracking-[0.14em]" style={{ color: theme.soft }}>
+                    <div className="text-[10px] font-mono uppercase tracking-[0.16em]" style={{ color: theme.soft }}>
                       Cloud Rig Linked
                     </div>
-                    <div className="text-xs text-white/85 truncate">{firebaseUser.email || firebaseUser.uid}</div>
+                    <div className="text-xs text-white/90 truncate mt-0.5">{firebaseUser.email || firebaseUser.uid}</div>
                   </div>
                   <button
                     type="button"
                     onClick={() => void handleFirebaseSignOut()}
-                    className="px-2.5 py-1.5 rounded-lg bg-white/[0.06] border border-white/15 text-[10px] font-mono text-white/75 hover:text-white shrink-0 cursor-pointer"
+                    className="px-3 py-1.5 rounded-xl bg-white/[0.06] border border-white/15 text-[10px] font-mono text-white/80 hover:text-white shrink-0 cursor-pointer transition"
                   >
                     Sign Out
                   </button>
                 </div>
               ) : (
-                <>
-                  {/* Primary 1-Tap Continue with Google (Firebase Auth) */}
+                <div className="space-y-3.5">
+                  {/* Segmented Sign In / Sign Up Switcher */}
+                  <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-white/[0.03] border border-white/[0.08]">
+                    <button
+                      type="button"
+                      onClick={() => setIsSignUpMode(false)}
+                      className={`py-2 rounded-xl text-[11px] font-mono uppercase tracking-[0.14em] transition cursor-pointer ${
+                        !isSignUpMode ? 'pulse-btn-active font-semibold' : 'text-white/50 hover:text-white'
+                      }`}
+                    >
+                      Sign In
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsSignUpMode(true)}
+                      className={`py-2 rounded-xl text-[11px] font-mono uppercase tracking-[0.14em] transition cursor-pointer ${
+                        isSignUpMode ? 'pulse-btn-active font-semibold' : 'text-white/50 hover:text-white'
+                      }`}
+                    >
+                      Sign Up
+                    </button>
+                  </div>
+
+                  {/* Primary 1-Tap Continue with Google */}
                   <button
                     type="button"
-                    disabled={firebaseAuthBusy || lockoutSec > 0 || !isFirebaseConfigured}
-                    onClick={() => void handleFirebaseGoogleSignIn()}
-                    className="w-full py-3 px-4 rounded-2xl bg-white text-zinc-950 font-semibold text-xs flex items-center justify-center gap-2.5 active:scale-[0.98] transition cursor-pointer disabled:opacity-50 shadow-lg"
+                    disabled={firebaseAuthBusy || lockoutSec > 0}
+                    onClick={() => {
+                      if (!isFirebaseConfigured) {
+                        showToast('Cloud auth pending Firebase keys — tap Continue Offline below');
+                        return;
+                      }
+                      void handleFirebaseGoogleSignIn();
+                    }}
+                    className="w-full py-3 px-4 rounded-2xl bg-white text-zinc-950 font-semibold text-xs flex items-center justify-center gap-2.5 hover:bg-zinc-100 active:scale-[0.98] transition cursor-pointer disabled:opacity-60 shadow-[0_8px_24px_rgba(255,255,255,0.08)]"
                   >
-                    <GoogleColorMark size={18} />
+                    <GoogleColorMark size={17} />
                     {firebaseAuthBusy ? 'Connecting...' : 'Continue with Google'}
                   </button>
 
-                  {/* Firebase Email / Password + Forgot Password */}
-                  <div className="space-y-2 pt-1">
+                  <div className="flex items-center gap-3 text-[9px] font-mono uppercase tracking-[0.2em] text-white/30">
+                    <span className="h-px flex-1 bg-white/[0.08]" />
+                    <span>or</span>
+                    <span className="h-px flex-1 bg-white/[0.08]" />
+                  </div>
+
+                  {/* Email & Password Form */}
+                  <div className="space-y-2.5">
                     <input
                       type="email"
                       value={emailDraft}
                       onChange={(e) => setEmailDraft(e.target.value)}
                       placeholder="Email address"
                       autoComplete="email"
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-black/60 border border-white/[0.1] focus:border-white/30 text-xs text-white placeholder:text-white/30 focus:outline-none transition"
                     />
                     <input
                       type="password"
                       value={passwordDraft}
                       onChange={(e) => setPasswordDraft(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' && isFirebaseConfigured) {
+                        if (e.key === 'Enter') {
+                          if (!isFirebaseConfigured) {
+                            showToast('Cloud auth pending Firebase keys — tap Continue Offline below');
+                            return;
+                          }
                           void handleFirebaseEmailSignIn(emailDraft, passwordDraft, isSignUpMode);
                         }
                       }}
                       placeholder="Password"
                       autoComplete={isSignUpMode ? 'new-password' : 'current-password'}
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-black/60 border border-white/[0.1] focus:border-white/30 text-xs text-white placeholder:text-white/30 focus:outline-none transition"
                     />
-                    <div className="flex items-center justify-between text-[10px] font-mono text-white/55 px-1">
+                    <div className="flex items-center justify-end px-0.5">
                       <button
                         type="button"
-                        onClick={() => setIsSignUpMode((v) => !v)}
-                        className="hover:text-white transition cursor-pointer"
-                      >
-                        {isSignUpMode ? 'Have an account? Sign In' : 'New user? Create Account'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={firebaseAuthBusy || !isFirebaseConfigured}
-                        onClick={() => void handleFirebasePasswordReset(emailDraft)}
-                        className="hover:text-white transition cursor-pointer disabled:opacity-40"
+                        disabled={firebaseAuthBusy}
+                        onClick={() => {
+                          if (!isFirebaseConfigured) {
+                            showToast('Cloud auth pending Firebase keys — tap Continue Offline below');
+                            return;
+                          }
+                          void handleFirebasePasswordReset(emailDraft);
+                        }}
+                        className="text-[10px] font-mono text-white/45 hover:text-white/85 transition cursor-pointer"
                       >
                         Forgot Password?
                       </button>
                     </div>
                     <button
                       type="button"
-                      disabled={firebaseAuthBusy || lockoutSec > 0 || !isFirebaseConfigured}
-                      onClick={() => void handleFirebaseEmailSignIn(emailDraft, passwordDraft, isSignUpMode)}
-                      className="w-full py-2.5 rounded-xl pulse-btn-active text-[11px] font-mono uppercase tracking-[0.14em] font-semibold cursor-pointer disabled:opacity-45"
+                      disabled={firebaseAuthBusy || lockoutSec > 0}
+                      onClick={() => {
+                        if (!isFirebaseConfigured) {
+                          showToast('Cloud auth pending Firebase keys — tap Continue Offline below');
+                          return;
+                        }
+                        void handleFirebaseEmailSignIn(emailDraft, passwordDraft, isSignUpMode);
+                      }}
+                      className="w-full py-2.5 rounded-xl pulse-btn-active text-[11px] font-mono uppercase tracking-[0.16em] font-semibold active:scale-[0.98] transition cursor-pointer disabled:opacity-50"
                     >
-                      {firebaseAuthBusy ? 'Authenticating...' : isSignUpMode ? 'Create Cloud Vault' : 'Sign In with Email'}
+                      {firebaseAuthBusy ? 'Authenticating...' : isSignUpMode ? 'Create Account' : 'Sign In'}
                     </button>
-                    {!isFirebaseConfigured && (
-                      <div className="text-[10px] font-mono text-white/45 text-center">
-                        Add VITE_FIREBASE_* keys in .env.local for cloud sync · Offline mode ready below
-                      </div>
-                    )}
                   </div>
-                </>
+                </div>
               )}
 
               {/* Hardware Fingerprint Unlock */}

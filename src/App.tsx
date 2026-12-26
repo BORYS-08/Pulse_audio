@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { Command, Disc, Maximize2, Music, Settings, Sliders } from 'lucide-react';
+import { Command, Disc, Maximize2, Music, Settings, Sliders, User } from 'lucide-react';
 
 import { COLOR_THEMES, COLOR_THEME_ORDER, SPECTRUM_PALETTES, EQ_BANDS, EQ_PRESETS, VIBE_MODES, STUDIO_FX_PRESETS, DEVICE_PROFILES, DEFAULT_PREFS, DEFAULT_DSP, DEMO_TRACK_SEEDS, hexToRgbStr, hslToHex, clamp, formatTime, formatBytes, makeSeedWaveform } from './constants/presets';
 import { resolveLyricTheme } from './theme/lyricTheme';
@@ -1843,13 +1843,40 @@ function PulseAudioCore() {
             type="button"
             onClick={() => {
               triggerHaptic(10);
+              if (firebaseUser) {
+                setSettingsSection('security');
+                setShowSettings(true);
+              } else {
+                setLocked(true);
+              }
+            }}
+            className="h-8 sm:h-9 px-2.5 sm:px-3 rounded-xl pulse-card flex items-center gap-1.5 text-[11px] font-mono text-white/80 hover:text-white active:scale-95 transition cursor-pointer"
+            aria-label={firebaseUser ? 'Account Profile' : 'Sign In / Profile'}
+          >
+            <span
+              className="w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-semibold uppercase"
+              style={{
+                backgroundColor: firebaseUser ? `rgba(${theme.rgb}, 0.25)` : 'rgba(255,255,255,0.08)',
+                color: firebaseUser ? theme.soft : 'rgba(255,255,255,0.7)',
+              }}
+            >
+              {firebaseUser ? (firebaseUser.email?.[0] || 'U').toUpperCase() : <User className="w-2.5 h-2.5" />}
+            </span>
+            <span className="hidden sm:inline max-w-[110px] truncate">
+              {firebaseUser ? firebaseUser.email?.split('@')[0] || 'Account' : 'Sign In'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(10);
               setShowSettings(true);
             }}
             className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl pulse-card flex items-center justify-center text-white/75 hover:text-white active:scale-95 transition cursor-pointer relative"
             aria-label="Settings"
           >
             <Settings className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-            {cloudSession && (
+            {(cloudSession || firebaseUser) && (
               <span
                 className="w-1.5 h-1.5 rounded-full absolute top-1.5 right-1.5"
                 style={{ backgroundColor: activeAccent, boxShadow: `0 0 6px ${activeAccent}` }}
