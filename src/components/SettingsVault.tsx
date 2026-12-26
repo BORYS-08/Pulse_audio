@@ -2,7 +2,7 @@ import { Activity, Battery, Check, Clock, Copy, Cpu, Download, Headphones, Lock,
 import type { AppViewContext } from '../types/appView';
 
 export default function SettingsVault({ app }: { app: AppViewContext }) {
-  const { prefs, setPrefs, setDsp, setPinnedFxMap, tracks, setTracks, setQueueIds, setCurrentTrackId, setIsPlaying, showSettings, setShowSettings, settingsSection, setSettingsSection, settingsSearch, setSettingsSearch, setNightClock, setOpeningAct, setLocked, cloudSession, setCloudSession, cloudSyncing, driveAuthBusy, clientIdDraft, setClientIdDraft, ownerEmailDraft, setOwnerEmailDraft, securityEvents, setSecurityEvents, pinDraft, setPinDraft, bioSupported, bioBusy, factoryConfirm, setFactoryConfirm, wipeVaultConfirm, setWipeVaultConfirm, vaultBytes, setVaultBytes, persistGranted, batteryInfo, sleepEndAt, setSleepEndAt, sleepFinishTrack, setSleepFinishTrack, nowClock, engineRef, driveTokenRef, memoryBlobsRef, memoryBlobOrderRef, triggerHaptic, showToast, updateSecurityPrefs, effectivePowerTier, theme, activeAccent, hasVaultSecurity, showOwnerInfo, handleEnrollBiometric, handleSaveSecurePin, logSecurityEvent, syncGoogleDriveLibrary, handleGoogleDriveSignIn, handlePanicRevokeAndLock, applyMasterRigPreset, handleExportConfig, handleCopyConfig, handleImportConfig, COLOR_THEMES, COLOR_THEME_ORDER, SPECTRUM_PALETTES, DEVICE_PROFILES, DEFAULT_PREFS, DEFAULT_DSP, DEMO_TRACK_SEEDS, hslToHex, clamp, formatTime, formatBytes, STORAGE_KEYS, vaultClearAll, FingerprintMark, GoogleColorMark, CloudMark, LogoutMark, HardwareToggle, TactileSlider } = app;
+  const { prefs, setPrefs, setDsp, setPinnedFxMap, tracks, setTracks, setQueueIds, setCurrentTrackId, setIsPlaying, showSettings, setShowSettings, settingsSection, setSettingsSection, settingsSearch, setSettingsSearch, setNightClock, setOpeningAct, setLocked, firebaseUser, isFirebaseConfigured, offlineMode, handleFirebaseSignOut, cloudSession, setCloudSession, cloudSyncing, driveAuthBusy, clientIdDraft, setClientIdDraft, ownerEmailDraft, setOwnerEmailDraft, securityEvents, setSecurityEvents, pinDraft, setPinDraft, bioSupported, bioBusy, factoryConfirm, setFactoryConfirm, wipeVaultConfirm, setWipeVaultConfirm, vaultBytes, setVaultBytes, persistGranted, batteryInfo, sleepEndAt, setSleepEndAt, sleepFinishTrack, setSleepFinishTrack, nowClock, engineRef, driveTokenRef, memoryBlobsRef, memoryBlobOrderRef, triggerHaptic, showToast, updateSecurityPrefs, effectivePowerTier, theme, activeAccent, hasVaultSecurity, showOwnerInfo, handleEnrollBiometric, handleSaveSecurePin, logSecurityEvent, syncGoogleDriveLibrary, handleGoogleDriveSignIn, handlePanicRevokeAndLock, applyMasterRigPreset, handleExportConfig, handleCopyConfig, handleImportConfig, COLOR_THEMES, COLOR_THEME_ORDER, SPECTRUM_PALETTES, DEVICE_PROFILES, DEFAULT_PREFS, DEFAULT_DSP, DEMO_TRACK_SEEDS, hslToHex, clamp, formatTime, formatBytes, STORAGE_KEYS, vaultClearAll, FingerprintMark, GoogleColorMark, CloudMark, LogoutMark, HardwareToggle, TactileSlider } = app;
   return (
     <>
       {/* ---------------- ENTERPRISE 6-SECTION SETTINGS VAULT ---------------- */}
@@ -713,6 +713,83 @@ export default function SettingsVault({ app }: { app: AppViewContext }) {
                       >
                         {wipeVaultConfirm ? 'Tap Again to Wipe Local Vault' : 'Wipe Offline Vault'}
                       </button>
+                    </div>
+
+                    {/* Firebase Cloud Sync & Per-User Vault Status */}
+                    <div className="pulse-card rounded-2xl p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-xs font-semibold flex items-center gap-2">
+                          <CloudMark className="w-3.5 h-3.5" style={{ color: activeAccent }} />
+                          Firebase Cloud Vault & Sync
+                        </div>
+                        <span
+                          className="px-2 py-0.5 rounded-md text-[9px] font-mono uppercase"
+                          style={{
+                            backgroundColor: firebaseUser
+                              ? `rgba(${theme.rgb}, 0.2)`
+                              : 'rgba(255,255,255,0.06)',
+                            color: firebaseUser ? theme.soft : 'rgba(255,255,255,0.55)',
+                          }}
+                        >
+                          {firebaseUser
+                            ? 'Cloud Synced'
+                            : offlineMode
+                            ? 'Offline Vault'
+                            : isFirebaseConfigured
+                            ? 'Signed Out'
+                            : 'Local Only'}
+                        </span>
+                      </div>
+
+                      <div className="rounded-xl bg-white/[0.03] border border-white/10 p-2.5 space-y-1 text-[10px] font-mono">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-white/45">Account</span>
+                          <span className="text-white/85 truncate">
+                            {firebaseUser ? firebaseUser.email || firebaseUser.uid : 'Offline Local Session'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-white/45">IndexedDB</span>
+                          <span className="text-white/70 truncate">
+                            PulseAudioVaultDB_{firebaseUser?.uid || 'offline'}
+                          </span>
+                        </div>
+                        {firebaseUser && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-white/45">Firestore</span>
+                            <span className="truncate" style={{ color: theme.soft }}>
+                              /artifacts/pulse-audio/users/{firebaseUser.uid.slice(0, 8)}…/state/rig
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        {firebaseUser ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowSettings(false);
+                              void handleFirebaseSignOut();
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-white/[0.06] border border-white/15 text-[10px] font-mono text-white/80 hover:text-white flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <LogoutMark className="w-3 h-3" />
+                            Sign Out Cloud Rig
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowSettings(false);
+                              setLocked(true);
+                            }}
+                            className="px-3 py-1.5 rounded-xl pulse-btn-active text-[10px] font-mono uppercase cursor-pointer"
+                          >
+                            {isFirebaseConfigured ? 'Open Cloud Sign-In' : 'Open Auth Gate'}
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {/* Google Login & Zero-Trust Drive Access Control */}
