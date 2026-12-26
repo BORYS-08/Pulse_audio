@@ -1,5 +1,6 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type { PulseDspEngine } from '../audio/dspEngine';
+import type { FirebaseUser } from '../cloud/firebase';
 import type { COLOR_THEMES, COLOR_THEME_ORDER, DEFAULT_DSP, DEFAULT_PREFS, DEMO_TRACK_SEEDS, DEVICE_PROFILES, EQ_BANDS, EQ_PRESETS, SPECTRUM_PALETTES, STUDIO_FX_PRESETS, VIBE_MODES } from '../constants/presets';
 import type { STORAGE_KEYS } from '../storage/vaultDb';
 import type {
@@ -244,6 +245,16 @@ export interface AppViewContext {
   setLocked: Setter<boolean>;
   authTab: string;
   setAuthTab: Setter<string>;
+  firebaseUser: FirebaseUser | null;
+  isFirebaseConfigured: boolean;
+  firebaseAuthBusy: boolean;
+  offlineMode: boolean;
+  setOfflineMode: Setter<boolean>;
+  handleFirebaseEmailSignIn: (email: string, password: string, isSignUp?: boolean) => Promise<void>;
+  handleFirebaseGoogleSignIn: () => Promise<void>;
+  handleFirebasePasswordReset: (email: string) => Promise<void>;
+  handleFirebaseSignOut: () => Promise<void>;
+  handleContinueOffline: () => void;
   stealthTapCount: number;
   setStealthTapCount: Setter<number>;
   ownerPortalUnlocked: boolean;

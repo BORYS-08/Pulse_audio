@@ -72,17 +72,27 @@ export function safeWriteJson(key: string, value: unknown): void {
   }
 }
 
-const DB_NAME = 'PulseAudioVaultDB';
+const DB_PREFIX = 'PulseAudioVaultDB';
 const DB_VERSION = 1;
+let activeVaultUid: string | null = null;
 
-export function openVaultDb(): Promise<IDBDatabase> {
+export function setActiveVaultUid(uid: string | null): void {
+  activeVaultUid = uid && uid.trim() ? uid.trim() : null;
+}
+
+export function getActiveVaultDbName(uidOverride?: string | null): string {
+  const scope = uidOverride !== undefined ? uidOverride : activeVaultUid;
+  return `${DB_PREFIX}_${scope || 'offline'}`;
+}
+
+export function openVaultDb(uidOverride?: string | null): Promise<IDBDatabase> {
   return new Promise<IDBDatabase>((resolve, reject) => {
     try {
       if (typeof window === 'undefined' || !window.indexedDB) {
         reject(new Error('IndexedDB unavailable'));
         return;
       }
-      const req = window.indexedDB.open(DB_NAME, DB_VERSION);
+      const req = window.indexedDB.open(getActiveVaultDbName(uidOverride), DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains('tracks_meta')) {

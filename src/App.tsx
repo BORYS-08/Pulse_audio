@@ -3,9 +3,10 @@ import { Command, Disc, Maximize2, Music, Settings, Sliders } from 'lucide-react
 
 import { COLOR_THEMES, COLOR_THEME_ORDER, SPECTRUM_PALETTES, EQ_BANDS, EQ_PRESETS, VIBE_MODES, STUDIO_FX_PRESETS, DEVICE_PROFILES, DEFAULT_PREFS, DEFAULT_DSP, DEMO_TRACK_SEEDS, hexToRgbStr, hslToHex, clamp, formatTime, formatBytes, makeSeedWaveform } from './constants/presets';
 import { resolveLyricTheme } from './theme/lyricTheme';
-import { STORAGE_KEYS, SECURITY_PREF_KEYS, safeReadJson, safeWriteJson, vaultPutTrack, vaultUpdateMeta, vaultGetAllMeta, vaultGetBlob, vaultDeleteTrack, vaultClearAll } from './storage/vaultDb';
+import { STORAGE_KEYS, SECURITY_PREF_KEYS, safeReadJson, safeWriteJson, setActiveVaultUid, vaultPutTrack, vaultUpdateMeta, vaultGetAllMeta, vaultGetBlob, vaultDeleteTrack, vaultClearAll } from './storage/vaultDb';
 import { generateRandomHex, hashPinSalted, derivePbkdf2Fortress, verifyFortressSecret, generateSovereignRecoveryKey, computeIntegritySeal, bufToBase64Url, base64UrlToUint8Array, checkPlatformBiometrics, registerHardwareBiometric, verifyHardwareBiometric } from './security/authCrypto';
 import { loadGoogleGsiScript, revokeGoogleAccessToken, fetchGoogleProfile, fetchDriveAudioFiles, fetchDriveMediaBlob } from './cloud/googleDrive';
+import { isFirebaseConfigured, subscribeFirebaseAuth, signInWithFirebaseEmail, signUpWithFirebaseEmail, sendFirebasePasswordReset, signInWithFirebaseGoogle, signOutFirebase, subscribeUserRigState, saveUserRigState, type FirebaseUser } from './cloud/firebase';
 import { generateDemoWavBlob, createHallImpulse, makeSoftClipCurve } from './audio/synthDemo';
 import { parseID3v2, fetchLrclibLyrics } from './audio/metadata';
 import { analyzeAudioBlob } from './audio/analyzer';
@@ -104,6 +105,9 @@ function PulseAudioCore() {
     return Boolean(saved.requireAuthGate || saved.pinHash || saved.pinCode || saved.biometricCredId || saved.ownerEmail);
   });
   const [authTab, setAuthTab] = useState('signin'); // signin | signup
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [firebaseAuthBusy, setFirebaseAuthBusy] = useState(false);
+  const [offlineMode, setOfflineMode] = useState(false);
   const [stealthTapCount, setStealthTapCount] = useState(0);
   const [ownerPortalUnlocked, setOwnerPortalUnlocked] = useState(false);
   const [passphraseEntry, setPassphraseEntry] = useState('');
@@ -163,6 +167,7 @@ function PulseAudioCore() {
   const colorSwipeXRef = useRef<number | null>(null);
   const hiddenAtRef = useRef(0);
   const stealthTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const applyingRemoteRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
@@ -347,6 +352,111 @@ function PulseAudioCore() {
     }
   }, [locked, openingAct]);
 
+  const hydrateActiveVault = useCallback(async (uid: string | null) => {
+    setActiveVaultUid(uid);
+    const savedMetas = await vaultGetAllMeta();
+    let bytes = 0;
+    const hydrated = savedMetas.map((m) => {
+      bytes += m.fileSize || 0;
+      let coverUrl = null;
+      if (m.coverBlob instanceof Blob) {
+        coverUrl = URL.createObjectURL(m.coverBlob);
+        coverUrlsRef.current[m.id] = coverUrl;
+      }
+      return { ...m, coverUrl };
+    });
+    setVaultBytes(bytes);
+    setTracks((prev) => {
+      const demoOrCloud = prev.filter((x) => x.source === 'demo' || x.source === 'cloud');
+      const existingIds = new Set(demoOrCloud.map((x) => x.id));
+      const fresh = hydrated.filter((h) => !existingIds.has(h.id));
+      return [...fresh, ...demoOrCloud];
+    });
+    setQueueIds((prev) => {
+      const existing = new Set(prev);
+      const freshIds = hydrated.map((h) => h.id).filter((id) => !existing.has(id));
+      return [...freshIds, ...prev];
+    });
+  }, []);
+
+  // Option 2: Subscribe to Firebase Auth & Per-User Isolated Firestore Rig Sync
+  useEffect(() => {
+    const unsub = subscribeFirebaseAuth((user) => {
+      setFirebaseUser(user);
+      void hydrateActiveVault(user?.uid || null);
+      if (user) {
+        setOfflineMode(false);
+        if (!hasVaultSecurity) {
+          setLocked(false);
+        }
+      }
+    });
+    return () => unsub();
+  }, [hydrateActiveVault, hasVaultSecurity]);
+
+  useEffect(() => {
+    if (!firebaseUser?.uid) return;
+    const unsub = subscribeUserRigState(
+      firebaseUser.uid,
+      (remote) => {
+        applyingRemoteRef.current = true;
+        try {
+          if (remote.prefs && typeof remote.prefs === 'object') {
+            const cleanRemotePrefs = { ...remote.prefs } as Record<string, unknown>;
+            SECURITY_PREF_KEYS.forEach((k) => delete cleanRemotePrefs[k]);
+            setPrefs((prev) => ({ ...prev, ...(cleanRemotePrefs as Partial<AppPrefs>) }));
+          }
+          if (remote.dsp && typeof remote.dsp === 'object') {
+            setDsp((prev) => ({ ...prev, ...(remote.dsp as AppDsp) }));
+          }
+          if (remote.pinnedFxMap && typeof remote.pinnedFxMap === 'object') {
+            setPinnedFxMap(remote.pinnedFxMap as Record<string, AppDsp>);
+          }
+          if (Array.isArray(remote.customPresets)) {
+            setCustomPresets(remote.customPresets as AppPreset[]);
+          }
+          if (Array.isArray(remote.playlists)) {
+            setPlaylists(remote.playlists as Array<{ id: string; name: string; trackIds: string[] }>);
+          }
+          if (Array.isArray(remote.listenHistory)) {
+            setListenHistory(
+              (remote.listenHistory as Array<{ trackId: string; ts: number; timestamp?: number; playedAt?: number }>).slice(0, 200)
+            );
+          }
+          if (Array.isArray(remote.securityEvents)) {
+            setSecurityEvents(
+              (remote.securityEvents as Array<{ id: string; ts: number; type: string; detail: string }>).slice(0, 25)
+            );
+          }
+        } finally {
+          setTimeout(() => {
+            applyingRemoteRef.current = false;
+          }, 50);
+        }
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [firebaseUser?.uid]);
+
+  useEffect(() => {
+    if (!firebaseUser?.uid || applyingRemoteRef.current) return;
+    const timer = setTimeout(() => {
+      const safePrefs = { ...prefs } as Record<string, unknown>;
+      SECURITY_PREF_KEYS.forEach((k) => delete safePrefs[k]);
+      void saveUserRigState(firebaseUser.uid, {
+        prefs: safePrefs,
+        dsp,
+        pinnedFxMap,
+        customPresets,
+        playlists,
+        listenHistory: listenHistory.slice(0, 200),
+        securityEvents: securityEvents.slice(0, 25),
+      }).catch(() => {});
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [firebaseUser?.uid, prefs, dsp, pinnedFxMap, customPresets, playlists, listenHistory, securityEvents]);
+
   // Hydrate Offline Vault & Request OS Storage Persistence
   useEffect(() => {
     let mounted = true;
@@ -359,30 +469,9 @@ function PulseAudioCore() {
         .catch(() => {});
     }
 
-    vaultGetAllMeta().then((savedMetas) => {
-      if (!mounted || !savedMetas.length) return;
-      let bytes = 0;
-      const hydrated = savedMetas.map((m) => {
-        bytes += m.fileSize || 0;
-        let coverUrl = null;
-        if (m.coverBlob instanceof Blob) {
-          coverUrl = URL.createObjectURL(m.coverBlob);
-          coverUrlsRef.current[m.id] = coverUrl;
-        }
-        return { ...m, coverUrl };
-      });
-      setVaultBytes(bytes);
-      setTracks((prev) => {
-        const existingIds = new Set(prev.map((x) => x.id));
-        const fresh = hydrated.filter((h) => !existingIds.has(h.id));
-        return [...fresh, ...prev];
-      });
-      setQueueIds((prev) => {
-        const existing = new Set(prev);
-        const freshIds = hydrated.map((h) => h.id).filter((id) => !existing.has(id));
-        return [...freshIds, ...prev];
-      });
-    });
+    if (!isFirebaseConfigured) {
+      void hydrateActiveVault(null);
+    }
 
     if (navigator.getBattery) {
       navigator
@@ -799,6 +888,80 @@ function PulseAudioCore() {
     },
     [cachingDriveId, cacheBlobLru, logSecurityEvent, showToast]
   );
+
+  const handleFirebaseEmailSignIn = useCallback(
+    async (email: string, password: string, isSignUp = false) => {
+      if (!email.trim() || !password) {
+        showToast('Enter email and password');
+        return;
+      }
+      setFirebaseAuthBusy(true);
+      try {
+        const user = isSignUp
+          ? await signUpWithFirebaseEmail(email, password)
+          : await signInWithFirebaseEmail(email, password);
+        setOfflineMode(false);
+        setLocked(false);
+        logSecurityEvent('FIREBASE_AUTH', `${isSignUp ? 'Created account' : 'Signed in'}: ${user.email || user.uid}`);
+        showToast(isSignUp ? 'Account Created & Synced' : 'Signed In · Cloud Rig Active');
+      } catch (err) {
+        showToast(getErrorMessage(err, 'Firebase authentication failed'));
+      } finally {
+        setFirebaseAuthBusy(false);
+      }
+    },
+    [logSecurityEvent, showToast]
+  );
+
+  const handleFirebaseGoogleSignIn = useCallback(async () => {
+    setFirebaseAuthBusy(true);
+    try {
+      const user = await signInWithFirebaseGoogle();
+      setOfflineMode(false);
+      setLocked(false);
+      logSecurityEvent('FIREBASE_GOOGLE_AUTH', `Signed in with Google: ${user.email || user.uid}`);
+      showToast(`Signed In · ${user.email || 'Cloud Rig Active'}`);
+    } catch (err) {
+      showToast(getErrorMessage(err, 'Google Sign-In failed'));
+    } finally {
+      setFirebaseAuthBusy(false);
+    }
+  }, [logSecurityEvent, showToast]);
+
+  const handleFirebasePasswordReset = useCallback(
+    async (email: string) => {
+      if (!email.trim()) {
+        showToast('Enter your email address first');
+        return;
+      }
+      setFirebaseAuthBusy(true);
+      try {
+        await sendFirebasePasswordReset(email);
+        showToast('Password reset email sent');
+      } catch (err) {
+        showToast(getErrorMessage(err, 'Could not send reset email'));
+      } finally {
+        setFirebaseAuthBusy(false);
+      }
+    },
+    [showToast]
+  );
+
+  const handleFirebaseSignOut = useCallback(async () => {
+    await signOutFirebase();
+    setOfflineMode(false);
+    setLocked(true);
+    logSecurityEvent('FIREBASE_SIGN_OUT', 'Signed out of cloud rig');
+    showToast('Signed Out');
+  }, [logSecurityEvent, showToast]);
+
+  const handleContinueOffline = useCallback(() => {
+    triggerHaptic(8);
+    setOfflineMode(true);
+    void hydrateActiveVault(null);
+    setLocked(false);
+    showToast('Entered Offline Mode · Scoped Local Vault');
+  }, [hydrateActiveVault, showToast, triggerHaptic]);
 
   const handlePanicRevokeAndLock = useCallback(async () => {
     const activeToken = driveTokenRef.current?.token;
@@ -1511,7 +1674,7 @@ function PulseAudioCore() {
   }, [currentTrack, dsp, triggerHaptic, showToast]);
 
   // ---------------- SOVEREIGN ACCESS GATE (STEALTH OWNER PORTAL & PBKDF2-150K) ----------------
-  const appContext = { prefs, setPrefs, dsp, setDsp, pinnedFxMap, setPinnedFxMap, customPresets, setCustomPresets, presetNameDraft, setPresetNameDraft, showPresetCreator, setShowPresetCreator, playlists, setPlaylists, listenHistory, setListenHistory, tracks, setTracks, queueIds, setQueueIds, currentTrackId, setCurrentTrackId, isPlaying, setIsPlaying, currentTime, setCurrentTime, duration, setDuration, volume, setVolume, muted, setMuted, shuffle, setShuffle, repeatMode, setRepeatMode, loopA, setLoopA, loopB, setLoopB, loopEnabled, setLoopEnabled, limiterGr, setLimiterGr, activePage, setActivePage, deckView, setDeckView, studioTab, setStudioTab, libraryTab, setLibraryTab, moodFilter, setMoodFilter, librarySearch, setLibrarySearch, newPlaylistName, setNewPlaylistName, playlistPickerTrackId, setPlaylistPickerTrackId, deleteConfirmId, setDeleteConfirmId, isAnalyzing, setIsAnalyzing, showQueue, setShowQueue, showSettings, setShowSettings, settingsSection, setSettingsSection, settingsSearch, setSettingsSearch, showCmd, setShowCmd, cmdQuery, setCmdQuery, zenMode, setZenMode, nightClock, setNightClock, openingAct, setOpeningAct, locked, setLocked, authTab, setAuthTab, stealthTapCount, setStealthTapCount, ownerPortalUnlocked, setOwnerPortalUnlocked, passphraseEntry, setPassphraseEntry, showPassphraseLogin, setShowPassphraseLogin, ownerCallsignDraft, setOwnerCallsignDraft, passphraseDraft, setPassphraseDraft, generatedRecoveryKey, setGeneratedRecoveryKey, tamperDetected, setTamperDetected, cloudSession, setCloudSession, cloudSyncing, setCloudSyncing, driveAuthBusy, setDriveAuthBusy, driveStatusMsg, setDriveStatusMsg, showClientIdSetup, setShowClientIdSetup, clientIdDraft, setClientIdDraft, ownerNameDraft, setOwnerNameDraft, ownerEmailDraft, setOwnerEmailDraft, securityEvents, setSecurityEvents, cachingDriveId, setCachingDriveId, pinEntry, setPinEntry, pinDraft, setPinDraft, bioSupported, setBioSupported, bioBusy, setBioBusy, failedPinCount, setFailedPinCount, lockoutUntil, setLockoutUntil, lockoutSec, setLockoutSec, factoryConfirm, setFactoryConfirm, wipeVaultConfirm, setWipeVaultConfirm, tilt, setTilt, toast, setToast, vaultBytes, setVaultBytes, persistGranted, setPersistGranted, batteryInfo, setBatteryInfo, sleepEndAt, setSleepEndAt, sleepFinishTrack, setSleepFinishTrack, nowClock, setNowClock, engineRef, driveTokenRef, demoBlobsRef, memoryBlobsRef, memoryBlobOrderRef, coverUrlsRef, listenLoggedRef, toastTimerRef, deckSwipeXRef, colorSwipeXRef, hiddenAtRef, stealthTapTimerRef, fileInputRef, activeLyricRef, wakeLockRef, triggerHaptic, showToast, cacheBlobLru, updateSecurityPrefs, cyclePurpleShade, currentTrack, effectivePowerTier, activeLyricIndex, activeLyricText, theme, activeAccent, hasVaultSecurity, isOwnerBound, showOwnerInfo, weeklyAnthem, smartMatch, filteredTracks, handleBiometricUnlock, handleEnrollBiometric, handleSaveSecurePin, logSecurityEvent, syncGoogleDriveLibrary, handleGoogleDriveSignIn, handleCacheDriveTrackOffline, handlePanicRevokeAndLock, handleCompleteOwnerSetup, resolveTrackBlob, playTrackById, handleTogglePlay, handleSeek, handleNext, handlePrev, handleImportFiles, handleScanUnanalyzed, handleDeleteLocalTrack, applyMasterRigPreset, buildSafeConfigPayload, handleExportConfig, handleCopyConfig, handleImportConfig, moveQueueItem, smartFillQueue, saveQueueAsPlaylist, applyVibeMode, handleSaveCustomPreset, togglePinFxToTrack, useState, useEffect, useRef, useMemo, useCallback, React, COLOR_THEMES, COLOR_THEME_ORDER, SPECTRUM_PALETTES, EQ_BANDS, EQ_PRESETS, VIBE_MODES, STUDIO_FX_PRESETS, DEVICE_PROFILES, DEFAULT_PREFS, DEFAULT_DSP, DEMO_TRACK_SEEDS, hexToRgbStr, hslToHex, clamp, formatTime, formatBytes, makeSeedWaveform, resolveLyricTheme, STORAGE_KEYS, SECURITY_PREF_KEYS, safeReadJson, safeWriteJson, vaultPutTrack, vaultUpdateMeta, vaultGetAllMeta, vaultGetBlob, vaultDeleteTrack, vaultClearAll, generateRandomHex, hashPinSalted, derivePbkdf2Fortress, verifyFortressSecret, generateSovereignRecoveryKey, computeIntegritySeal, bufToBase64Url, base64UrlToUint8Array, checkPlatformBiometrics, registerHardwareBiometric, verifyHardwareBiometric, loadGoogleGsiScript, revokeGoogleAccessToken, fetchGoogleProfile, fetchDriveAudioFiles, fetchDriveMediaBlob, generateDemoWavBlob, createHallImpulse, makeSoftClipCurve, parseID3v2, fetchLrclibLyrics, analyzeAudioBlob, PulseDspEngine, PulseErrorBoundary, PulseLogoMark, FingerprintMark, GoogleColorMark, CloudMark, KeyMark, LogoutMark, RefreshMark, AlertMark, EditorialArtwork, HardwareToggle, TactileSlider, VerticalFader, EqResponseCurve, WaveformScrubber, SpectrumCanvas };
+  const appContext = { prefs, setPrefs, dsp, setDsp, pinnedFxMap, setPinnedFxMap, customPresets, setCustomPresets, presetNameDraft, setPresetNameDraft, showPresetCreator, setShowPresetCreator, playlists, setPlaylists, listenHistory, setListenHistory, tracks, setTracks, queueIds, setQueueIds, currentTrackId, setCurrentTrackId, isPlaying, setIsPlaying, currentTime, setCurrentTime, duration, setDuration, volume, setVolume, muted, setMuted, shuffle, setShuffle, repeatMode, setRepeatMode, loopA, setLoopA, loopB, setLoopB, loopEnabled, setLoopEnabled, limiterGr, setLimiterGr, activePage, setActivePage, deckView, setDeckView, studioTab, setStudioTab, libraryTab, setLibraryTab, moodFilter, setMoodFilter, librarySearch, setLibrarySearch, newPlaylistName, setNewPlaylistName, playlistPickerTrackId, setPlaylistPickerTrackId, deleteConfirmId, setDeleteConfirmId, isAnalyzing, setIsAnalyzing, showQueue, setShowQueue, showSettings, setShowSettings, settingsSection, setSettingsSection, settingsSearch, setSettingsSearch, showCmd, setShowCmd, cmdQuery, setCmdQuery, zenMode, setZenMode, nightClock, setNightClock, openingAct, setOpeningAct, locked, setLocked, authTab, setAuthTab, firebaseUser, isFirebaseConfigured, firebaseAuthBusy, offlineMode, setOfflineMode, handleFirebaseEmailSignIn, handleFirebaseGoogleSignIn, handleFirebasePasswordReset, handleFirebaseSignOut, handleContinueOffline, stealthTapCount, setStealthTapCount, ownerPortalUnlocked, setOwnerPortalUnlocked, passphraseEntry, setPassphraseEntry, showPassphraseLogin, setShowPassphraseLogin, ownerCallsignDraft, setOwnerCallsignDraft, passphraseDraft, setPassphraseDraft, generatedRecoveryKey, setGeneratedRecoveryKey, tamperDetected, setTamperDetected, cloudSession, setCloudSession, cloudSyncing, setCloudSyncing, driveAuthBusy, setDriveAuthBusy, driveStatusMsg, setDriveStatusMsg, showClientIdSetup, setShowClientIdSetup, clientIdDraft, setClientIdDraft, ownerNameDraft, setOwnerNameDraft, ownerEmailDraft, setOwnerEmailDraft, securityEvents, setSecurityEvents, cachingDriveId, setCachingDriveId, pinEntry, setPinEntry, pinDraft, setPinDraft, bioSupported, setBioSupported, bioBusy, setBioBusy, failedPinCount, setFailedPinCount, lockoutUntil, setLockoutUntil, lockoutSec, setLockoutSec, factoryConfirm, setFactoryConfirm, wipeVaultConfirm, setWipeVaultConfirm, tilt, setTilt, toast, setToast, vaultBytes, setVaultBytes, persistGranted, setPersistGranted, batteryInfo, setBatteryInfo, sleepEndAt, setSleepEndAt, sleepFinishTrack, setSleepFinishTrack, nowClock, setNowClock, engineRef, driveTokenRef, demoBlobsRef, memoryBlobsRef, memoryBlobOrderRef, coverUrlsRef, listenLoggedRef, toastTimerRef, deckSwipeXRef, colorSwipeXRef, hiddenAtRef, stealthTapTimerRef, fileInputRef, activeLyricRef, wakeLockRef, triggerHaptic, showToast, cacheBlobLru, updateSecurityPrefs, cyclePurpleShade, currentTrack, effectivePowerTier, activeLyricIndex, activeLyricText, theme, activeAccent, hasVaultSecurity, isOwnerBound, showOwnerInfo, weeklyAnthem, smartMatch, filteredTracks, handleBiometricUnlock, handleEnrollBiometric, handleSaveSecurePin, logSecurityEvent, syncGoogleDriveLibrary, handleGoogleDriveSignIn, handleCacheDriveTrackOffline, handlePanicRevokeAndLock, handleCompleteOwnerSetup, resolveTrackBlob, playTrackById, handleTogglePlay, handleSeek, handleNext, handlePrev, handleImportFiles, handleScanUnanalyzed, handleDeleteLocalTrack, applyMasterRigPreset, buildSafeConfigPayload, handleExportConfig, handleCopyConfig, handleImportConfig, moveQueueItem, smartFillQueue, saveQueueAsPlaylist, applyVibeMode, handleSaveCustomPreset, togglePinFxToTrack, useState, useEffect, useRef, useMemo, useCallback, React, COLOR_THEMES, COLOR_THEME_ORDER, SPECTRUM_PALETTES, EQ_BANDS, EQ_PRESETS, VIBE_MODES, STUDIO_FX_PRESETS, DEVICE_PROFILES, DEFAULT_PREFS, DEFAULT_DSP, DEMO_TRACK_SEEDS, hexToRgbStr, hslToHex, clamp, formatTime, formatBytes, makeSeedWaveform, resolveLyricTheme, STORAGE_KEYS, SECURITY_PREF_KEYS, safeReadJson, safeWriteJson, vaultPutTrack, vaultUpdateMeta, vaultGetAllMeta, vaultGetBlob, vaultDeleteTrack, vaultClearAll, generateRandomHex, hashPinSalted, derivePbkdf2Fortress, verifyFortressSecret, generateSovereignRecoveryKey, computeIntegritySeal, bufToBase64Url, base64UrlToUint8Array, checkPlatformBiometrics, registerHardwareBiometric, verifyHardwareBiometric, loadGoogleGsiScript, revokeGoogleAccessToken, fetchGoogleProfile, fetchDriveAudioFiles, fetchDriveMediaBlob, generateDemoWavBlob, createHallImpulse, makeSoftClipCurve, parseID3v2, fetchLrclibLyrics, analyzeAudioBlob, PulseDspEngine, PulseErrorBoundary, PulseLogoMark, FingerprintMark, GoogleColorMark, CloudMark, KeyMark, LogoutMark, RefreshMark, AlertMark, EditorialArtwork, HardwareToggle, TactileSlider, VerticalFader, EqResponseCurve, WaveformScrubber, SpectrumCanvas };
 
   if (locked) return <AuthGate app={appContext} />;
 

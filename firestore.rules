@@ -1,0 +1,29 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — PULSE AUDIO
+// ===============================================================
+//
+// Path: /artifacts/{appId}/users/{userId}/state/rig
+// Document ID: rig (per-user synchronized application state)
+// Fields (all optional, merged via setDoc(..., { merge: true })):
+//   - prefs: map (user preferences & UI settings)
+//   - dsp: map (PulseDspEngine EQ/FX parameters)
+//   - pinnedFxMap: map (per-track pinned FX overrides)
+//   - customPresets: list (user-created DSP presets)
+//   - playlists: list (user playlists)
+//   - listenHistory: list (recent playback history, up to 200 items)
+//   - securityEvents: list (recent security events, up to 25 items)
+//   - updatedAt: number (epoch milliseconds timestamp)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Per-user isolation: only the authenticated owner may read or write
+    // documents under their own userId path.
+    match /artifacts/{appId}/users/{userId}/{document=**} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+  }
+}
