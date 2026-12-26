@@ -7,9 +7,9 @@ export default function DeckView({ app }: { app: AppViewContext }) {
   return (
     <>
         {activePage === 'deck' && currentTrack && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-10 items-center min-h-[calc(100dvh-250px)]">
             {/* Left / Center Stage */}
-            <div className="lg:col-span-7 flex flex-col items-center">
+            <div className="lg:col-span-6 flex flex-col items-center">
               {/* 3-Mode Deck Switcher */}
               <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-white/[0.04] border border-white/10 mb-4">
                 {[
@@ -48,7 +48,7 @@ export default function DeckView({ app }: { app: AppViewContext }) {
                       else handlePrev();
                     }
                   }}
-                  className="relative w-[264px] h-[264px] sm:w-[300px] sm:h-[300px] flex items-center justify-center my-1 touch-pan-y select-none"
+                  className="relative w-[280px] h-[280px] sm:w-[336px] sm:h-[336px] flex items-center justify-center my-2 touch-pan-y select-none"
                 >
                   <div
                     className={`absolute inset-0 rounded-full transition-all duration-700 pointer-events-none ${
@@ -70,7 +70,7 @@ export default function DeckView({ app }: { app: AppViewContext }) {
                   />
 
                   <div
-                    className={`w-[244px] h-[244px] sm:w-[276px] sm:h-[276px] rounded-full relative flex items-center justify-center border border-white/10 shadow-2xl ${
+                    className={`w-[258px] h-[258px] sm:w-[310px] sm:h-[310px] rounded-full relative flex items-center justify-center border border-white/10 shadow-2xl ${
                       effectivePowerTier !== 'saver' ? 'pulse-vinyl-spin' : ''
                     } ${!isPlaying ? 'pulse-vinyl-paused' : ''}`}
                     style={{
@@ -160,7 +160,7 @@ export default function DeckView({ app }: { app: AppViewContext }) {
                     setTilt({ x: 0, y: 0 });
                     deckSwipeXRef.current = null;
                   }}
-                  className="w-[258px] h-[258px] sm:w-[292px] sm:h-[292px] rounded-2xl overflow-hidden border border-white/15 relative transition-transform duration-200 my-1 touch-pan-y select-none"
+                  className="w-[274px] h-[274px] sm:w-[324px] sm:h-[324px] rounded-[24px] overflow-hidden border border-white/15 relative transition-transform duration-200 my-2 touch-pan-y select-none"
                   style={{
                     transform: `perspective(800px) rotateX(${tilt.y}deg) rotateY(${tilt.x}deg)`,
                     boxShadow: `0 22px 60px rgba(${theme.rgb}, 0.28)`,
@@ -336,9 +336,9 @@ export default function DeckView({ app }: { app: AppViewContext }) {
               </div>
             </div>
 
-            {/* Right Column: Swipeable Lyric-Reactive Theme Pill + Clickable Synced Lyrics */}
-            <div className="lg:col-span-5 pulse-card rounded-2xl p-3.5 sm:p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
+            {/* Right Column: Editorial Synced Lyrics Stage */}
+            <div className="lg:col-span-6 pulse-card rounded-[26px] p-5 sm:p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.06]">
                 <button
                   type="button"
                   onPointerDown={(e) => {
@@ -364,9 +364,9 @@ export default function DeckView({ app }: { app: AppViewContext }) {
                       return { ...p, lyricReactive: next };
                     });
                   }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-mono uppercase tracking-[0.12em] border transition cursor-pointer touch-pan-y select-none"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-mono uppercase tracking-[0.14em] border transition cursor-pointer touch-pan-y select-none"
                   style={{
-                    borderColor: prefs.lyricReactive ? activeAccent : 'rgba(255,255,255,0.12)',
+                    borderColor: prefs.lyricReactive ? `rgba(${theme.rgb}, 0.6)` : 'rgba(255,255,255,0.12)',
                     backgroundColor: prefs.lyricReactive ? `rgba(${theme.rgb}, 0.14)` : 'rgba(255,255,255,0.03)',
                     color: prefs.lyricReactive ? theme.soft : 'rgba(255,255,255,0.55)',
                   }}
@@ -376,9 +376,9 @@ export default function DeckView({ app }: { app: AppViewContext }) {
                     ? `Lyric Reactive · ${theme.label}`
                     : `Locked · ${getBaseColorTheme(prefs.purpleShade, prefs.customAccentHex).name}`}
                 </button>
-                <span className="text-[10px] font-mono text-white/40">{currentTrack.mood}</span>
+                <span className="text-[10px] font-mono uppercase tracking-[0.14em] text-white/40">{currentTrack.mood}</span>
               </div>
-              <div className="space-y-1.5 max-h-[260px] overflow-y-auto pr-1 py-2 pulse-lyrics-mask">
+              <div className="space-y-2 h-[300px] sm:h-[380px] overflow-y-auto scrollbar-none py-6 pulse-lyrics-mask">
                 {(currentTrack.lyrics || []).length > 0 ? (
                   currentTrack.lyrics.map((line, i) => {
                     const active = i === activeLyricIndex;
@@ -396,17 +396,17 @@ export default function DeckView({ app }: { app: AppViewContext }) {
                           handleSeek(line.time + 0.05);
                           setCurrentTime(line.time + 0.05);
                         }}
-                        className={`w-full text-left transition-all duration-500 cursor-pointer rounded-xl px-3.5 py-2.5 ${
+                        className={`w-full text-left transition-all duration-500 cursor-pointer rounded-2xl px-4 py-2.5 ${
                           active
-                            ? 'text-white text-sm sm:text-base font-medium tracking-tight'
-                            : 'text-white/38 text-xs sm:text-sm hover:text-white/75'
+                            ? 'text-white text-lg sm:text-[22px] font-semibold tracking-tight leading-snug'
+                            : 'text-white/30 text-sm sm:text-base font-medium hover:text-white/70'
                         }`}
                         style={
                           active
                             ? {
-                                background: `linear-gradient(90deg, rgba(${theme.rgb}, 0.18) 0%, rgba(${theme.rgb}, 0.04) 100%)`,
+                                background: `linear-gradient(90deg, rgba(${theme.rgb}, 0.16) 0%, transparent 100%)`,
                                 borderLeft: `2px solid ${activeAccent}`,
-                                textShadow: `0 0 22px rgba(${theme.rgb}, 0.55)`,
+                                textShadow: `0 0 28px rgba(${theme.rgb}, 0.6)`,
                               }
                             : undefined
                         }
@@ -416,7 +416,7 @@ export default function DeckView({ app }: { app: AppViewContext }) {
                     );
                   })
                 ) : (
-                  <p className="text-xs font-mono text-white/40 py-6 text-center">
+                  <p className="text-xs font-mono text-white/40 py-10 text-center">
                     No synced lyrics cached yet for this track.
                   </p>
                 )}
